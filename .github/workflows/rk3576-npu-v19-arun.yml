@@ -1,8 +1,8 @@
-name: RK3576 NPU v18 + iommu bank fix (test only)
+name: RK3576 NPU v19 + Arun rocket fixes + iommu bank fix (test only)
 
 on:
   push:
-    branches: [rk3576-npu-v18-iommufix]
+    branches: [rk3576-npu-v19-arun]
   workflow_dispatch:
 
 jobs:

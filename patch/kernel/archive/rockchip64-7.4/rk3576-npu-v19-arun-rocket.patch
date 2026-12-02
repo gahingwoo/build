@@ -1,12 +1,11 @@
-From d9135d74c0b960bb5da9f47405950f6207988235 Mon Sep 17 00:00:00 2001
+From 6c63bbc7393f8b42b635b3b242d98bdea1f5533b Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 17 Aug 2026 20:47:52 +1200
-Subject: [PATCH v18 1/8] accel/rocket: factor the completion tail out of the
+Subject: [PATCH v19 01/10] accel/rocket: factor the completion tail out of the
  IRQ handler
 
 Move the part of the IRQ handler that starts the next task or finishes
-the current job into rocket_job_next_locked(). This makes the code easier
-to follow and does not change behaviour.
+the job into rocket_job_next_locked(). No functional change.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
 Reviewed-by: Igor Paunovic <royalnet026@gmail.com>
@@ -17,10 +16,10 @@ Tested-by: Sidong Yang <sidong.yang@furiosa.ai> # RK3588, ROCK 5B+
  1 file changed, 19 insertions(+), 11 deletions(-)
 
 diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
-index 4a5c6a425254..eed443c8406d 100644
+index 454d465a39e3..baf0d0c0b9d8 100644
 --- a/drivers/accel/rocket/rocket_job.c
 +++ b/drivers/accel/rocket/rocket_job.c
-@@ -371,6 +371,24 @@ static struct dma_fence *rocket_job_run(struct drm_sched_job *sched_job)
+@@ -369,6 +369,24 @@ static struct dma_fence *rocket_job_run(struct drm_sched_job *sched_job)
  	return ERR_PTR(ret);
  }
  
@@ -45,7 +44,7 @@ index 4a5c6a425254..eed443c8406d 100644
  static void rocket_job_handle_irq(struct rocket_core *core)
  {
  	pm_runtime_mark_last_busy(core->dev);
-@@ -384,17 +402,7 @@ static void rocket_job_handle_irq(struct rocket_core *core)
+@@ -382,17 +400,7 @@ static void rocket_job_handle_irq(struct rocket_core *core)
  		rocket_pc_writel(core, OPERATION_ENABLE, 0x0);
  		rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
  
@@ -67,21 +66,17 @@ index 4a5c6a425254..eed443c8406d 100644
 -- 
 2.43.0
 
-From 964b4188e6a1eae0794941c53f66d06c71587e66 Mon Sep 17 00:00:00 2001
+
+From dbee5b9a8c28f0ea6be91a76bb0968b9acdaa3f2 Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Thu, 6 Aug 2026 17:41:12 +1200
-Subject: [PATCH v18 2/8] dt-bindings: npu: rockchip: add
+Subject: [PATCH v19 02/10] dt-bindings: npu: rockchip: add
  rockchip,rk3576-rknn-core
 
-The RK3576 and the RK3588 use the same NPU block, with different hardware
-resources.
-
-The RK3576 has two cores. Each core needs six clocks, two more than the
-RK3588 (aclk_cbuf and hclk_cbuf), needs only one reset, and has no
-sram-supply.
-
-Define the requirements of each SoC in allOf. The RK3588 still requires
-sram-supply.
+The RK3576 uses the same NPU block as the RK3588. Each of its two cores
+has six clocks (aclk_cbuf and hclk_cbuf on top of the RK3588's four), one
+reset and no sram-supply. Describe each SoC in allOf; the RK3588 still
+requires sram-supply.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
 Reviewed-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
@@ -174,23 +169,16 @@ index caca2a4903cd..2eb9337819e6 100644
 -- 
 2.43.0
 
-From c5d82791cd67640c1bbb80c454805235fb83ee70 Mon Sep 17 00:00:00 2001
+
+From d5f8e0601034ef0af426af11a6b304d49a25beca Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 17 Aug 2026 20:48:34 +1200
-Subject: [PATCH v18 3/8] dt-bindings: iommu: rockchip: describe the RK3576 NPU
- MMU
+Subject: [PATCH v19 03/10] dt-bindings: iommu: rockchip: describe the RK3576
+ NPU MMU
 
 The RK3576 NPU IOMMU is compatible with rk3568-iommu but needs four
-clocks: aclk, iface and the two CBUF clocks.
-
-Measured: with only aclk and iface, the IOMMU reset fails and the NPU does
-not probe. Without either one of the CBUF clocks it fails as well, and one
-of those configurations does not even boot.
-
-With all four clocks the IOMMU works, and the npu clock is not needed.
-
-rk_iommu enables every clock listed in the device tree (841363ebb508), so
-this list decides whether the IOMMU can reset.
+clocks: aclk, iface and the two CBUF clocks. Without any one of them the
+IOMMU reset fails and the NPU does not probe.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
 Acked-by: Conor Dooley <conor.dooley@microchip.com>
@@ -260,24 +248,24 @@ index 6ce41d11ff5e..e40c9ac2b463 100644
 -- 
 2.43.0
 
-From 70e2b408a3f9e040340a4b832f60e3def67e3996 Mon Sep 17 00:00:00 2001
+
+From 155ad567b36335a910eea34e7d132d35bffb6cc0 Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 23 Nov 2026 14:13:02 +1300
-Subject: [PATCH v18 4/8] accel/rocket: take the core clocks and resets from
+Subject: [PATCH v19 04/10] accel/rocket: take the core clocks and resets from
  the devicetree
 
 The RK3576 NPU core has six clocks and one reset, the RK3588 core four
-clocks and two resets. Rather than naming and counting them in the
-driver for each SoC, take every clock and reset the core's node lists.
-The binding says which ones each SoC has, and dtbs_check enforces it.
+clocks and two resets. Take all clocks and resets the core node lists
+instead of naming and counting them per SoC; the binding defines them
+and dtbs_check enforces it. The driver only uses them all together.
 
-The driver only ever enables, disables, asserts and deasserts them all
-together, so it does not need to know which is which. On the RK3588 the
-resets are still asserted in the order the devicetree lists them,
-srst_a then srst_h, as before.
+On the RK3588 the resets are now deasserted in devicetree order, srst_a
+then srst_h; before it was the reverse.
 
 Suggested-by: Daniel Drake <ddrake@baylibre.com>
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
+Reviewed-by: Daniel Drake <ddrake@baylibre.com>
 ---
  drivers/accel/rocket/rocket_core.c | 25 ++++++++++---------------
  drivers/accel/rocket/rocket_core.h | 13 +++----------
@@ -285,7 +273,7 @@ Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
  3 files changed, 15 insertions(+), 27 deletions(-)
 
 diff --git a/drivers/accel/rocket/rocket_core.c b/drivers/accel/rocket/rocket_core.c
-index c1458423cb69..4a7b1fcd7627 100644
+index d4c06ad4ba95..0bd101718160 100644
 --- a/drivers/accel/rocket/rocket_core.c
 +++ b/drivers/accel/rocket/rocket_core.c
 @@ -21,20 +21,15 @@ int rocket_core_init(struct rocket_core *core)
@@ -316,8 +304,8 @@ index c1458423cb69..4a7b1fcd7627 100644
 +				     "failed to get clocks for core %d\n", core->index);
  
  	core->pc_iomem = devm_platform_ioremap_resource_byname(pdev, "pc");
- 	if (IS_ERR(core->pc_iomem))
-@@ -106,9 +101,9 @@ void rocket_core_fini(struct rocket_core *core)
+ 	if (IS_ERR(core->pc_iomem)) {
+@@ -109,9 +104,9 @@ void rocket_core_fini(struct rocket_core *core)
  
  void rocket_core_reset(struct rocket_core *core)
  {
@@ -385,34 +373,29 @@ index e62a20edeca7..b72f4fbd8e29 100644
 -- 
 2.43.0
 
-From c55d92235741d6bf8707e436b8edd948a5f6ece0 Mon Sep 17 00:00:00 2001
+
+From 192855939514995b80c803992ca8f8cd299a2441 Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 23 Nov 2026 14:14:47 +1300
-Subject: [PATCH v18 5/8] accel/rocket: add a GET_PARAM ioctl for the hardware
- version
+Subject: [PATCH v19 05/10] accel/rocket: add a GET_PARAM ioctl for the
+ hardware version
 
-Add DRM_IOCTL_ROCKET_GET_PARAM so that userspace can ask which NPU it is
-running on and pick the matching hardware description, such as the SRAM
-configuration and the register layout.
-
-DRM_ROCKET_PARAM_HW_VERSION returns an enum drm_rocket_hw_version
-value. The PC_VERSION registers cannot be used for this: on the RK3568
-the driver reads 0 from them.
-
-The value comes from the match data of the core's compatible and is
-stored in the device when the first core probes, before the DRM device
-is registered. A core whose compatible gives a different value is
-refused.
+Add DRM_IOCTL_ROCKET_GET_PARAM so that userspace can tell which NPU it
+runs on. DRM_ROCKET_PARAM_HW_VERSION returns an enum
+drm_rocket_hw_version value, taken from the compatible's match data when
+the first core probes. The PC_VERSION registers cannot be used: the
+RK3568 reads 0 from them.
 
 An unknown parameter or a non-zero reserved field returns -EINVAL.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
+Reviewed-by: Daniel Drake <ddrake@baylibre.com>
 ---
  drivers/accel/rocket/rocket_device.c |  4 ++-
  drivers/accel/rocket/rocket_device.h |  6 +++-
- drivers/accel/rocket/rocket_drv.c    | 34 +++++++++++++++++++++--
+ drivers/accel/rocket/rocket_drv.c    | 31 +++++++++++++++++++--
  include/uapi/drm/rocket_accel.h      | 41 ++++++++++++++++++++++++++++
- 4 files changed, 81 insertions(+), 4 deletions(-)
+ 4 files changed, 78 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/accel/rocket/rocket_device.c b/drivers/accel/rocket/rocket_device.c
 index db137e2ec15e..3bceeb2cbedb 100644
@@ -457,7 +440,7 @@ index c62d56701069..40cabae538bc 100644
  #define to_rocket_device(drm_dev) \
  	((struct rocket_device *)(container_of((drm_dev), struct rocket_device, ddev)))
 diff --git a/drivers/accel/rocket/rocket_drv.c b/drivers/accel/rocket/rocket_drv.c
-index b72f4fbd8e29..8aa431db5968 100644
+index b72f4fbd8e29..897f919b6604 100644
 --- a/drivers/accel/rocket/rocket_drv.c
 +++ b/drivers/accel/rocket/rocket_drv.c
 @@ -5,6 +5,7 @@
@@ -534,17 +517,7 @@ index b72f4fbd8e29..8aa431db5968 100644
  		if (IS_ERR(rdev)) {
  			int err = PTR_ERR(rdev);
  
-@@ -197,6 +224,9 @@ static int rocket_probe(struct platform_device *pdev)
- 		devres_close_group(&drm_dev->dev, rdev_group);
- 	}
- 
-+	if (hw_version != rdev->hw_version)
-+		return -EINVAL;
-+
- 	unsigned int core = rdev->num_cores;
- 
- 	dev_set_drvdata(&pdev->dev, rdev);
-@@ -243,7 +273,7 @@ static void rocket_remove(struct platform_device *pdev)
+@@ -243,7 +270,7 @@ static void rocket_remove(struct platform_device *pdev)
  }
  
  static const struct of_device_id dt_match[] = {
@@ -620,28 +593,21 @@ index d0685e372b79..c9271e469231 100644
 -- 
 2.43.0
 
-From 5bdb7f3555d2c6f3e88065280ab3246ec475e83e Mon Sep 17 00:00:00 2001
+
+From 2e6ce8f8dcc6228474e7ce9a11ba61b62683718e Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 23 Nov 2026 14:15:21 +1300
-Subject: [PATCH v18 6/8] accel/rocket: add RK3576 NPU (RKNN) support
+Subject: [PATCH v19 06/10] accel/rocket: add RK3576 NPU (RKNN) support
 
-Add support for the RK3576 NPU. It has two cores; each core has six
-clocks and one reset, with aclk_cbuf and hclk_cbuf on top of what the
-RK3588 has.
-
-The task number in PC_TASK_CON is 16 bits wide, not 12. BIT16, BIT17 and
-BIT18 are pp_en, count_clear and last_layer_clear. Chaoyi Chen confirmed
-this layout on the list:
+Add the RK3576 NPU. Its PC_TASK_CON has a 16-bit task number, with
+pp_en, count_clear and last_layer_clear at BIT16, BIT17 and BIT18, as
+Chaoyi Chen confirmed:
 
   https://lore.kernel.org/all/4f300b78-d96d-4d98-8819-dc292b0c9b97@rock-chips.com/
 
-The register gets its own definition, TASK_CON_RK3576, generated from
-Mesa's registers.xml like the rest of rocket_registers.h, and is used
-when the hardware version is RK3576.
-
-Count the cores in rocket_drv.c, against the driver's match table, and
-pass the number to rocket_device_init(), instead of counting only the
-RK3588 compatible there.
+Add it to rocket_registers.h as TASK_CON_RK3576, generated from Mesa's
+registers.xml, and use it on the RK3576. Count the cores in rocket_drv.c
+against the match table, not only the RK3588 compatible.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
 ---
@@ -703,7 +669,7 @@ index 40cabae538bc..b8571750c34b 100644
  #define to_rocket_device(drm_dev) \
  	((struct rocket_device *)(container_of((drm_dev), struct rocket_device, ddev)))
 diff --git a/drivers/accel/rocket/rocket_drv.c b/drivers/accel/rocket/rocket_drv.c
-index 8aa431db5968..da196474a9eb 100644
+index 897f919b6604..28bf522b68cf 100644
 --- a/drivers/accel/rocket/rocket_drv.c
 +++ b/drivers/accel/rocket/rocket_drv.c
 @@ -195,6 +195,18 @@ static int rocket_core_hw_index(struct device *dev)
@@ -735,7 +701,7 @@ index 8aa431db5968..da196474a9eb 100644
  		if (IS_ERR(rdev)) {
  			int err = PTR_ERR(rdev);
  
-@@ -274,6 +287,7 @@ static void rocket_remove(struct platform_device *pdev)
+@@ -271,6 +284,7 @@ static void rocket_remove(struct platform_device *pdev)
  
  static const struct of_device_id dt_match[] = {
  	{ .compatible = "rockchip,rk3588-rknn-core", .data = (void *)DRM_ROCKET_HW_RK3588 },
@@ -744,7 +710,7 @@ index 8aa431db5968..da196474a9eb 100644
  };
  MODULE_DEVICE_TABLE(of, dt_match);
 diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
-index eed443c8406d..f6cb7685731a 100644
+index baf0d0c0b9d8..4a6793bd3494 100644
 --- a/drivers/accel/rocket/rocket_job.c
 +++ b/drivers/accel/rocket/rocket_job.c
 @@ -166,10 +166,17 @@ static void rocket_job_hw_submit(struct rocket_core *core, struct rocket_job *jo
@@ -833,36 +799,36 @@ index c9271e469231..d1102b30f25a 100644
 -- 
 2.43.0
 
-From 438ade12c0bc7c47be030cb9bf8881d491d8e872 Mon Sep 17 00:00:00 2001
+
+From f231c2f6e1b166c30170bfa3233dd640a4bcb039 Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Thu, 24 Sep 2026 21:13:48 +1200
-Subject: [PATCH v18 7/8] arm64: dts: rockchip: add NPU (RKNN) nodes to rk3576
+Subject: [PATCH v19 07/10] arm64: dts: rockchip: add NPU (RKNN) nodes to
+ rk3576
 
-Add the two NPU cores and their two IOMMUs, disabled by default; boards
-enable them.
+Add the two NPU cores and their IOMMUs, disabled by default. Core 0 is
+in PD_NPU0, core 1 in PD_NPU1. Label PD_NPU so that boards can give it
+the NPU supply.
 
-Each core is in its own power domain, core 0 in PD_NPU0 and core 1 in
-PD_NPU1; the NPUTOP and NPU domains above them are powered through the
-domain hierarchy. The IOMMUs use four clocks. Label PD_NPU so that a
-board can give it the NPU supply.
-
-Set CLK_RKNN_DSU0 to 594 MHz. Mainline does not scale the NPU clock or
-its voltage: the clock stays at the rate it comes up with, 786 MHz on
-the ROCK 4D, and the NPU rail stays at the voltage it boots at, 750 mV
-there. That pair is outside the vendor OPP table and gives wrong
-results with both cores running. In that table the 500 MHz and 600 MHz
-steps both need 725 mV, so 594 MHz is valid at the boot voltage.
+Set CLK_RKNN_DSU0 to 594 MHz for now. The Radxa ROCK 4D boots with this
+clock at 786 MHz and the NPU rail at 750 mV, which gives wrong results;
+the vendor OPP table only goes up to 700 MHz at that voltage. The rocket
+driver does not control the voltage yet, so 594 MHz (GPLL/2) is the
+highest rate the clock tree can give within that operating point.
+Voltage and frequency scaling can be added later to match the vendor
+driver more closely.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
+Reviewed-by: Daniel Drake <ddrake@baylibre.com>
 ---
  arch/arm64/boot/dts/rockchip/rk3576.dtsi | 70 +++++++++++++++++++++++-
  1 file changed, 69 insertions(+), 1 deletion(-)
 
 diff --git a/arch/arm64/boot/dts/rockchip/rk3576.dtsi b/arch/arm64/boot/dts/rockchip/rk3576.dtsi
-index 7828736bf9ac..6ff95066d470 100644
+index 35de20c9cb62..f55aecd3f6f5 100644
 --- a/arch/arm64/boot/dts/rockchip/rk3576.dtsi
 +++ b/arch/arm64/boot/dts/rockchip/rk3576.dtsi
-@@ -1131,7 +1131,7 @@ power: power-controller {
+@@ -1057,7 +1057,7 @@ power: power-controller {
  				#address-cells = <1>;
  				#size-cells = <0>;
  
@@ -871,7 +837,7 @@ index 7828736bf9ac..6ff95066d470 100644
  					reg = <RK3576_PD_NPU>;
  					#power-domain-cells = <1>;
  					#address-cells = <1>;
-@@ -1350,6 +1350,74 @@ power-domain@RK3576_PD_VO1 {
+@@ -1276,6 +1276,74 @@ power-domain@RK3576_PD_VO1 {
  			};
  		};
  
@@ -949,19 +915,18 @@ index 7828736bf9ac..6ff95066d470 100644
 -- 
 2.43.0
 
-From 3cd1d0d9148b4743ee908a57fa4b99c4543d8570 Mon Sep 17 00:00:00 2001
+
+From f0a1d54c7cd17b2bdbef5794bb464867a6cdf998 Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Thu, 6 Aug 2026 18:30:48 +1200
-Subject: [PATCH v18 8/8] arm64: dts: rockchip: enable the NPU on
+Subject: [PATCH v19 08/10] arm64: dts: rockchip: enable the NPU on
  rk3576-rock-4d
 
-Enable both NPU cores and their IOMMUs in the ROCK 4D device tree.
+Enable both NPU cores and their IOMMUs, and make vdd_npu_s0 the supply
+of the NPU power domain.
 
-Make vdd_npu_s0 the supply of the NPU power domain. The power domain
-driver is what switches the NPU rail on and off, with the domain.
-
-The cores also get npu-supply, which the binding requires and the
-RK3588 boards set as well. No driver uses it at the moment.
+npu-supply is set because the binding requires it; no driver uses it
+yet.
 
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
 ---
@@ -1008,6 +973,200 @@ index f068794e48d4..72b251d396fe 100644
  &sai6 {
  	status = "okay";
  };
+-- 
+2.43.0
+
+
+From 77ce6e0f4e69bf7c91f4835e5ace56393c6f4240 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 2 Dec 2026 22:27:21 +1300
+Subject: [PATCH v19 09/10] accel/rocket: Wait for in-flight jobs before
+ releasing the file's BOs
+
+drm_release() drops the GEM handles before calling postclose, where the
+scheduler entity is torn down. Jobs already on the NPU can use any BO of
+the file by address, not only the ones they list, so a killed process
+gets its BOs unmapped under a running job. The job then times out.
+
+Tear the entity down from the release fop instead, and wait for the
+file's last job to finish there.
+
+Fixes: 0810d5ad88a1 ("accel/rocket: Add job submission IOCTL")
+Cc: stable@vger.kernel.org
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/accel/rocket/rocket_drv.c | 28 ++++++++++++++++++++++++++--
+ drivers/accel/rocket/rocket_drv.h |  2 ++
+ drivers/accel/rocket/rocket_job.c | 14 ++++++++++++--
+ 3 files changed, 40 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/accel/rocket/rocket_drv.c b/drivers/accel/rocket/rocket_drv.c
+index 28bf522b68cf..fa85342b4b00 100644
+--- a/drivers/accel/rocket/rocket_drv.c
++++ b/drivers/accel/rocket/rocket_drv.c
+@@ -3,6 +3,7 @@
+ 
+ #include <drm/drm_accel.h>
+ #include <drm/drm_drv.h>
++#include <drm/drm_file.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_ioctl.h>
+ #include <drm/drm_print.h>
+@@ -124,7 +125,6 @@ rocket_postclose(struct drm_device *dev, struct drm_file *file)
+ {
+ 	struct rocket_file_priv *rocket_priv = file->driver_priv;
+ 
+-	rocket_job_close(rocket_priv);
+ 	rocket_vm_put(rocket_priv->vm);
+ 	kfree(rocket_priv);
+ 	module_put(THIS_MODULE);
+@@ -161,7 +161,31 @@ static const struct drm_ioctl_desc rocket_drm_driver_ioctls[] = {
+ 	ROCKET_IOCTL(GET_PARAM, get_param),
+ };
+ 
+-DEFINE_DRM_ACCEL_FOPS(rocket_accel_driver_fops);
++/*
++ * drm_release() drops the GEM handles before calling postclose. Stop the
++ * file's jobs first, as they still use those BOs.
++ */
++static int rocket_release(struct inode *inode, struct file *filp)
++{
++	struct drm_file *file = filp->private_data;
++
++	rocket_job_close(file->driver_priv);
++
++	return drm_release(inode, filp);
++}
++
++static const struct file_operations rocket_accel_driver_fops = {
++	.owner		= THIS_MODULE,
++	.open		= accel_open,
++	.release	= rocket_release,
++	.unlocked_ioctl	= drm_ioctl,
++	.compat_ioctl	= drm_compat_ioctl,
++	.poll		= drm_poll,
++	.read		= drm_read,
++	.llseek		= noop_llseek,
++	.mmap		= drm_gem_mmap,
++	.fop_flags	= FOP_UNSIGNED_OFFSET,
++};
+ 
+ /*
+  * Rocket driver version:
+diff --git a/drivers/accel/rocket/rocket_drv.h b/drivers/accel/rocket/rocket_drv.h
+index 7069ececffc4..f7a77ea98467 100644
+--- a/drivers/accel/rocket/rocket_drv.h
++++ b/drivers/accel/rocket/rocket_drv.h
+@@ -26,6 +26,8 @@ struct rocket_file_priv {
+ 
+ 	struct drm_gpu_scheduler **scheds;
+ 	struct drm_sched_entity sched_entity;
++
++	struct dma_fence *last_job_fence;
+ };
+ 
+ struct rocket_vm *rocket_vm_get(struct rocket_file_priv *rocket_priv);
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index 4a6793bd3494..dc39f8f75542 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -217,7 +217,8 @@ static void rocket_attach_object_fences(struct drm_gem_object **bos,
+ 		dma_resv_add_fence(bos[i]->resv, fence, usage);
+ }
+ 
+-static int rocket_job_push(struct rocket_job *job)
++static int rocket_job_push(struct rocket_file_priv *file_priv,
++			   struct rocket_job *job)
+ {
+ 	struct rocket_device *rdev = job->rdev;
+ 	struct drm_gem_object **bos;
+@@ -253,6 +254,9 @@ static int rocket_job_push(struct rocket_job *job)
+ 
+ 		kref_get(&job->refcount); /* put by scheduler job completion */
+ 
++		dma_fence_put(file_priv->last_job_fence);
++		file_priv->last_job_fence = dma_fence_get(job->inference_done_fence);
++
+ 		drm_sched_entity_push_job(&job->base);
+ 	}
+ 
+@@ -600,6 +604,12 @@ void rocket_job_close(struct rocket_file_priv *rocket_priv)
+ 	struct drm_sched_entity *entity = &rocket_priv->sched_entity;
+ 
+ 	drm_sched_entity_destroy(entity);
++
++	if (rocket_priv->last_job_fence) {
++		dma_fence_wait(rocket_priv->last_job_fence, false);
++		dma_fence_put(rocket_priv->last_job_fence);
++	}
++
+ 	kfree(rocket_priv->scheds);
+ }
+ 
+@@ -656,7 +666,7 @@ static int rocket_ioctl_submit_job(struct drm_device *dev, struct drm_file *file
+ 
+ 	rjob->out_bo_count = job->out_bo_handle_count;
+ 
+-	ret = rocket_job_push(rjob);
++	ret = rocket_job_push(file_priv, rjob);
+ 	if (ret)
+ 		goto out_cleanup_job;
+ 
+-- 
+2.43.0
+
+
+From 28c6211b4e08a32236eda4b33e0788f64cfe607d Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Wed, 2 Dec 2026 22:27:21 +1300
+Subject: [PATCH v19 10/10] accel/rocket: Reset the core before detaching its
+ IOMMU
+
+Midgy Balon posted the same change in an RK3568 RFC series [1].
+
+A timed-out job leaves the NPU master hung on the bus. The IOMMU then
+cannot enter stall mode, the detach fails and the IOMMU core warns:
+
+  rk_iommu fdab9000.iommu: Enable stall request timed out, status: 0x0001cb
+  WARNING: drivers/iommu/iommu.c:157 at __iommu_group_set_core_domain+0x5c/0x98
+
+Reset the core first, as the vendor driver does.
+
+Link: https://lore.kernel.org/r/20260613070116.438906-5-midgy971@gmail.com [1]
+Fixes: 0810d5ad88a1 ("accel/rocket: Add job submission IOCTL")
+Cc: stable@vger.kernel.org
+Cc: Midgy BALON <midgy971@gmail.com>
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ drivers/accel/rocket/rocket_job.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index dc39f8f75542..5092dcab4cfe 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -442,15 +442,17 @@ rocket_reset(struct rocket_core *core, struct drm_sched_job *bad)
+ 	 */
+ 	scoped_guard(mutex, &core->job_lock) {
+ 		put_job_ref = core->in_flight_job;
+-
+-		iommu_detach_group(NULL, core->iommu_group);
+-
+ 		core->in_flight_job = NULL;
+ 	}
+ 
+-	/* Proceed with reset now. */
++	/*
++	 * Reset before detaching: the IOMMU cannot stall while a hung job
++	 * keeps the bus busy, and then the detach fails.
++	 */
+ 	rocket_core_reset(core);
+ 
++	iommu_detach_group(NULL, core->iommu_group);
++
+ 	if (put_job_ref)
+ 		pm_runtime_put_autosuspend(core->dev);
+ 
 -- 
 2.43.0
 
