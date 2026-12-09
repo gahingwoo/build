@@ -10,6 +10,9 @@ KERNEL_TEST_TARGET="current,vendor"
 BOOT_FDT_FILE="rockchip/rk3566-lckfb-tspi.dtb"
 BOOT_SCENARIO="spl-blobs"
 IMAGE_PARTITION_TABLE="gpt"
+OVERLAY_PREFIX_BOARD="lckfb-tspi-1m"
+# screen autodetect probes I2C
+PACKAGE_LIST_BOARD="i2c-tools"
 
 # Override family config for this board; let's avoid conditionals in family config.
 function post_family_config__tspi_use_radxa_vendor() {
@@ -26,4 +29,21 @@ function post_family_config__tspi_use_radxa_vendor() {
 	function write_uboot_platform() {
 		dd "if=$1/u-boot-rockchip.bin" "of=$2" bs=32k seek=1 conv=notrunc status=none
 	}
+}
+
+# Board support files (packages/bsp/lckfb-tspi-1m): screen autodetect,
+# which probes the touch connector at boot and enables the overlay of the
+# attached official MIPI DSI screen.
+function post_family_tweaks_bsp__lckfb_taishanpi_1m_board_files() {
+	display_alert "$BOARD" "Installing board support files" "info"
+	local src="${SRC}/packages/bsp/lckfb-tspi-1m" f mode
+	while IFS= read -r -d '' f; do
+		mode=644
+		[[ -x "${f}" ]] && mode=755
+		install -D -m "${mode}" "${f}" "${destination}/${f#"${src}/"}"
+	done < <(find "${src}" -type f -print0)
+}
+
+function post_customize_image__lckfb_taishanpi_1m_board_services() {
+	chroot_sdcard systemctl --no-reload enable lckfb-tspi-1m-screen.service
 }
