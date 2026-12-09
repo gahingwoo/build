@@ -99,3 +99,31 @@ function post_customize_image__lckfb_taishanpi_4m_camera() {
 	display_alert "$BOARD" "Installing camera support: ${available[*]}" "info"
 	chroot_sdcard_apt_get_install "${available[@]}"
 }
+
+# CI ONLY: build the vendor kernel from the fork branch that carries the
+# TaishanPi 4M device tree (armbian/linux-rockchip#634 plus the follow-up)
+function post_family_config__zz_ci_vendor_kernel_fork() {
+	[[ "${BRANCH}" == vendor* ]] || return 0
+	declare -g KERNELSOURCE="https://github.com/gahingwoo/linux-rockchip.git"
+	declare -g KERNELBRANCH="branch:lckfb-tspi-4m-followup"
+}
+
+# CI ONLY: camera-engine-rkaiq-rk3588 is not in the Armbian repository yet.
+# Install it directly so the camera hook above finds it installed.
+function post_customize_image__aa_ci_camera_debs() {
+	[[ "${BRANCH}" == vendor* ]] || return 0
+	local d="${SDCARD}/root/ci-debs"
+	mkdir -p "${d}"
+	curl -fsSL --retry 3 -o "${d}/camera-engine-rkaiq-rk3588.deb" \
+		"https://seeed-studio.github.io/seeed_armbian_extension/pool/main/c/camera-engine-rkaiq-rk3588/camera-engine-rkaiq-rk3588_6.0x32.0-1_arm64.deb"
+	local debs=(/root/ci-debs/camera-engine-rkaiq-rk3588.deb)
+	# rk-pw-camera is in the Armbian repository, but apt in the build
+	# chroot did not see it; take the release package
+	if [[ "${BUILD_DESKTOP}" == "yes" ]]; then
+		curl -fsSL --retry 3 -o "${d}/rk-pw-camera.deb" \
+			"https://github.com/gahingwoo/rk-pw-camera/releases/download/v0.1.2/rk-pw-camera_${RELEASE}_arm64.deb"
+		debs+=(/root/ci-debs/rk-pw-camera.deb)
+	fi
+	chroot_sdcard_apt_get_install "${debs[@]}"
+	rm -rf "${d}"
+}
