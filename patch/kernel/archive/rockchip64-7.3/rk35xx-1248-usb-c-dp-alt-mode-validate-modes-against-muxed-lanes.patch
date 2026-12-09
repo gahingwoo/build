@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: gahingwoo <gahing@gahingwoo.com>
+Date: Thu, 10 Dec 2026 00:59:04 +1300
+Subject: usb: typec: altmodes/displayport: Set the mux before signalling HPD
+
+When the sink already asserts HPD in its first Status Update, the HPD
+is held back until the Configure command has been acknowledged. In
+dp_altmode_configured() that pending HPD is then sent before
+dp_altmode_notify() switches the mux to the negotiated pin assignment.
+
+The DisplayPort source reacts to the out-of-band HPD right away. With a
+DRM bridge connector the hotplug event runs the fbdev client probe
+synchronously, so the connector is detected, the DPCD and EDID are read
+and the mode list is validated while the mux is still in the safe
+state. On RK3588 the USBDP PHY reports no DP lanes in that state, so the
+link capabilities used for mode validation do not match the link that
+is brought up a moment later.
+
+This was seen on a TaishanPi 4M (RK3588, FUSB302) with a USB-C to DP
+adapter and a 2560x1440 monitor: DP-1 became connected and the link
+trained at 4 lanes HBR2, but /sys/class/drm/card1-DP-1/modes only listed
+640x480 to 800x600 until a manual reprobe.
+
+Switch the mux first, then send the pending HPD.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+ drivers/usb/typec/altmodes/displayport.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/typec/altmodes/displayport.c b/drivers/usb/typec/altmodes/displayport.c
+index 893afe6d5cab..9e424532f665 100644
+--- a/drivers/usb/typec/altmodes/displayport.c
++++ b/drivers/usb/typec/altmodes/displayport.c
+@@ -259,8 +259,18 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
+ 
+ static int dp_altmode_configured(struct dp_altmode *dp)
+ {
++	int ret;
++
+ 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "configuration");
+ 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "pin_assignment");
++
++	/*
++	 * Switch the mux to the configured pin assignment before signalling
++	 * HPD. The DisplayPort source probes the link as soon as it sees HPD,
++	 * and the lanes it can use are only known once the mux is set.
++	 */
++	ret = dp_altmode_notify(dp);
++
+ 	/*
+ 	 * If the DFP_D/UFP_D sends a change in HPD when first notifying the
+ 	 * DisplayPort driver that it is connected, then we wait until
+@@ -278,7 +288,7 @@ static int dp_altmode_configured(struct dp_altmode *dp)
+ 		}
+ 	}
+ 
+-	return dp_altmode_notify(dp);
++	return ret;
+ }
+ 
+ static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
+-- 
+Armbian
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: gahingwoo <gahing@gahingwoo.com>
+Date: Thu, 10 Dec 2026 00:59:25 +1300
+Subject: phy: rockchip: usbdp: Update DP bus width on mux change
+
+The DP lane count negotiated through the Type-C mux is stored in
+dp_lanes, but it only reaches the DP PHY bus width in the DP PHY
+power_on callback and in the power state update, and the latter only
+while the DP controller has the PHY powered. The DP controller reads
+the bus width as the number of usable lanes whenever it probes the
+link, so a mux change that happens while the DP PHY is already powered
+on, or before it is powered on again, leaves a stale value for the
+next probe.
+
+The mode list is validated against those link capabilities. On a
+TaishanPi 4M (RK3588, FUSB302) with a USB-C to DP adapter and a
+2560x1440 monitor, DP-1 became connected and the link trained at 4
+lanes HBR2, but /sys/class/drm/card1-DP-1/modes only listed 640x480 to
+800x600 until a manual reprobe.
+
+Update the DP PHY bus width together with dp_lanes, whenever the mux
+state changes.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+ drivers/phy/rockchip/phy-rockchip-usbdp.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/phy-rockchip-usbdp.c
+index 7a37b63ea51d..34e4e918d6f3 100644
+--- a/drivers/phy/rockchip/phy-rockchip-usbdp.c
++++ b/drivers/phy/rockchip/phy-rockchip-usbdp.c
+@@ -613,6 +613,14 @@ static void rk_udphy_mode_set(struct rk_udphy *udphy, u8 hw_mode, u8 dp_lanes)
+ 	udphy->phy_needs_reinit = true;
+ 	udphy->hw_mode = hw_mode;
+ 	udphy->dp_lanes = dp_lanes;
++
++	/*
++	 * The DP controller reads the usable lane count from the bus width
++	 * when it probes the link. Update it with the mux, as the DP PHY may
++	 * not be powered on again before that happens.
++	 */
++	if (udphy->phy_dp)
++		phy_set_bus_width(udphy->phy_dp, dp_lanes);
+ }
+ 
+ static void rk_udphy_set_typec_state(struct rk_udphy *udphy, unsigned long state)
+-- 
+Armbian
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: gahingwoo <gahing@gahingwoo.com>
+Date: Thu, 10 Dec 2026 00:59:44 +1300
+Subject: drm/bridge: synopsys: dw-dp: Report link capability changes on detect
+
+dw_dp_bridge_mode_valid() filters modes by the lane count and link rate
+found by the last link probe. With USB-C DP alt mode those depend on
+the Type-C mux: a detect that runs before the mux has been switched to
+the DP pin assignment sees fewer (or no) lanes than the link that is
+brought up a moment later. A later detect, for example from the HPD
+interrupt work, then finds the full capabilities, but as the connector
+stays connected no hotplug event is sent and the mode list that was
+validated against the old capabilities stays in place.
+
+This was seen on a TaishanPi 4M (RK3588, FUSB302) with a USB-C to DP
+adapter and a 2560x1440 monitor: DP-1 became connected and the link
+trained at 4 lanes HBR2, but /sys/class/drm/card1-DP-1/modes only listed
+640x480 to 800x600 until "detect" was written to the connector status
+file.
+
+Remember the capabilities of the last successful detect and bump the
+connector epoch counter when they change, as i915 does when the
+available DP tunnel bandwidth changes. The probe helpers then send a
+hotplug event and clients validate the modes again.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-dp.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-dp.c b/drivers/gpu/drm/bridge/synopsys/dw-dp.c
+index a4c10addd7a2..d2f486dc5f0e 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-dp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-dp.c
+@@ -334,6 +334,10 @@ struct dw_dp {
+ 	bool usbc_hpd;
+ 	bool pm_active;
+ 
++	/* Link capabilities found by the last successful detect */
++	u32 detected_rate;
++	u8 detected_lanes;
++
+ 	DECLARE_BITMAP(sdp_reg_bank, SDP_REG_BANK_SIZE);
+ };
+ 
+@@ -1786,6 +1790,19 @@ static enum drm_connector_status dw_dp_bridge_detect(struct drm_bridge *bridge,
+ 	if (!dw_dp_hpd_detect_link(dp, connector))
+ 		return connector_status_disconnected;
+ 
++	/*
++	 * The mode list is validated against the link capabilities. If they
++	 * changed while the connector stayed connected, e.g. because a USB-C
++	 * mux was set up after HPD, bump the epoch counter so that the probe
++	 * helpers send a hotplug event and the modes get validated again.
++	 */
++	if (dp->link.rate != dp->detected_rate ||
++	    dp->link.lanes != dp->detected_lanes) {
++		dp->detected_rate = dp->link.rate;
++		dp->detected_lanes = dp->link.lanes;
++		connector->epoch_counter++;
++	}
++
+ 	return connector_status_connected;
+ }
+ 
+-- 
+Armbian
+
