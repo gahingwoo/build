@@ -4,8 +4,8 @@
 #
 # The touch connector next to the MIPI DSI connector is wired to I2C1,
 # which the base device tree enables. The 3.1in screen has a Hynitron
-# CST128 (at 0x1a, where Hynitron's driver talks to it, or 0x38, the
-# address in LCKFB's device trees), the 10.1in screen a Goodix GT9271
+# CST128 (at 0x58 once its firmware runs, measured on the board; 0x1a or
+# 0x38 are also tried), the 10.1in screen a Goodix GT9271
 # (0x5d, or 0x14 depending on the INT level when it left reset).
 #
 # Only the dsi-* entry of "overlays=" in armbianEnv.txt is changed, and
@@ -45,7 +45,9 @@ probe() {
 			return 0
 		fi
 	done
-	for a in 0x1a 0x38; do
+	# After reset the CST128 answers at 0x1a only for a few ms (its
+	# bootloader); once its firmware runs it sits at 0x58.
+	for a in 0x58 0x1a 0x38; do
 		if i2ctransfer -f -y "$bus" r1@$a > /dev/null 2>&1; then
 			echo "dsi-c42388916"
 			return 0
