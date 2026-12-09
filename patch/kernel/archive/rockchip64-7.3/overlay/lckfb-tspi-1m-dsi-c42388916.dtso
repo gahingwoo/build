@@ -17,12 +17,19 @@
  * which always talks to address 0x1a, the address of the mainline
  * hynitron,cst340 binding.
  *
- * Not tested on hardware.
+ * DCLK_VOP1 only divides VPLL (no CLK_SET_RATE_PARENT), and nothing else
+ * sets VPLL, so it stayed in slow mode and the panel got 24 MHz: the
+ * picture was shifted and wrapped. Set VPLL to 500 MHz and run the panel
+ * at 500 / 16 = 31.25 MHz (60.8 Hz) instead of the SDK's 30.816 MHz,
+ * which VPLL cannot divide down to. The DSI flags add
+ * MIPI_DSI_CLOCK_NON_CONTINUOUS like the mainline ST7701 driver; without
+ * it the colours came out with the bytes of each pixel rotated.
  */
 
 /dts-v1/;
 /plugin/;
 
+#include <dt-bindings/clock/rk3568-cru.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/pinctrl/rockchip.h>
@@ -54,8 +61,8 @@
 		iovcc-supply = <&vcc_3v3>;
 
 		panel_description =
-			"G size=41,68 delays=20,200,120,100,20 format=rgb888 lanes=2 flags=0x803",
-			"M clock=30816 horizontal=480,50,10,60 vertical=800,20,2,34 default=1",
+			"G size=41,68 delays=20,200,120,100,20 format=rgb888 lanes=2 flags=0xc03",
+			"M clock=31250 horizontal=480,50,10,60 vertical=800,20,2,34 default=1",
 			"I seq=01 wait=78",
 			"I seq=11 wait=78",
 			"I seq=ff7701000011 wait=a",
@@ -172,4 +179,10 @@
 		reg = <ROCKCHIP_VOP2_EP_MIPI1>;
 		remote-endpoint = <&dsi1_in_vp1>;
 	};
+};
+
+&vop {
+	assigned-clocks = <&cru DCLK_VOP0>, <&cru DCLK_VOP1>, <&cru PLL_VPLL>;
+	assigned-clock-parents = <&pmucru PLL_HPLL>, <&cru PLL_VPLL>, <0>;
+	assigned-clock-rates = <0>, <0>, <500000000>;
 };
