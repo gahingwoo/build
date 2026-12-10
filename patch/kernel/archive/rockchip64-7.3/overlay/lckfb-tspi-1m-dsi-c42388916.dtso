@@ -13,9 +13,12 @@
  *
  * HDMI uses video port 0, so the screen runs on video port 1.
  *
- * Touch: Hynitron's own driver handles the CST128 with its CST3xx code,
- * which always talks to address 0x1a, the address of the mainline
- * hynitron,cst340 binding.
+ * Touch: the CST128-A firmware sits at 0x38 and speaks the FocalTech
+ * FT5x06 register layout, so the mainline edt-ft5x06 driver handles it.
+ * It needs I2C1 at 400 kHz: at the default 100 kHz (and at 20 kHz) it
+ * returns one byte per read followed by 0xff and sometimes holds SDA low
+ * at STOP. The 0x1a address is only its bootloader, right after reset.
+ * Its X axis runs right to left.
  *
  * DCLK_VOP1 only divides VPLL (no CLK_SET_RATE_PARENT), and nothing else
  * sets VPLL, so it stayed in slow mode and the panel got 24 MHz: the
@@ -132,11 +135,12 @@
 &i2c1 {
 	#address-cells = <1>;
 	#size-cells = <0>;
+	clock-frequency = <400000>;
 	status = "okay";
 
-	touchscreen@1a {
-		compatible = "hynitron,cst340";
-		reg = <0x1a>;
+	touchscreen@38 {
+		compatible = "edt,edt-ft5406";
+		reg = <0x38>;
 		interrupt-parent = <&gpio1>;
 		interrupts = <RK_PA0 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&gpio1 RK_PA1 GPIO_ACTIVE_LOW>;
@@ -144,6 +148,7 @@
 		pinctrl-0 = <&dsi1_touch_int &dsi1_touch_rst>;
 		touchscreen-size-x = <480>;
 		touchscreen-size-y = <800>;
+		touchscreen-inverted-x;
 	};
 };
 
