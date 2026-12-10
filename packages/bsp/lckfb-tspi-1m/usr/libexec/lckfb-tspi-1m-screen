@@ -16,6 +16,9 @@
 
 ENV=/boot/armbianEnv.txt
 STATE=/var/lib/lckfb-tspi-1m-screen
+# automatic reboots in a row without the result settling
+REBOOTS=/var/lib/lckfb-tspi-1m-screen.reboots
+MAX_REBOOTS=2
 PREFIX=lckfb-tspi-1m
 # I2C1 controller
 I2C_NODE=fe5a0000.i2c
@@ -95,7 +98,16 @@ if [ -z "$want" ] && [ -n "$have" ]; then
 	done
 fi
 echo "lckfb-tspi-1m-screen: detected '${want:-none}', configured '${have:-none}'"
-[ "$want" = "$have" ] && { rm -f "$STATE"; exit 0; }
+[ "$want" = "$have" ] && { rm -f "$STATE" "$REBOOTS"; exit 0; }
+
+# Detection that flips between results on every boot (a loose cable, say)
+# must not keep the board rebooting: stop after a few reboots in a row.
+n=$(cat "$REBOOTS" 2>/dev/null || echo 0)
+case "$n" in *[!0-9]* | "") n=0 ;; esac
+if [ "$n" -ge "$MAX_REBOOTS" ]; then
+	echo "lckfb-tspi-1m-screen: $n reboots in a row without a stable result, leaving it alone"
+	exit 0
+fi
 
 # Reboot at most once for the same decision, so a screen the detection
 # gets wrong cannot cause a reboot loop.
@@ -117,6 +129,7 @@ if [ "$(sed -n 's/^overlays=//p' "$ENV" | tail -n1)" != "$new" ]; then
 fi
 mkdir -p "$(dirname "$STATE")"
 echo "$want" > "$STATE"
+echo $((n + 1)) > "$REBOOTS"
 sync
 echo "lckfb-tspi-1m-screen: overlays set to '$new', rebooting"
 systemctl --no-block reboot
