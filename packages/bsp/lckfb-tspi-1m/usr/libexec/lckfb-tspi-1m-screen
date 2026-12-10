@@ -48,10 +48,12 @@ probe() {
 			return 0
 		fi
 	done
-	# The CST128-A firmware answers at 0x38; 0x1a is its bootloader,
-	# which only stays up if a driver left it there. Do not probe 0x58:
-	# another device answers there even with the touch chip in reset.
-	for a in 0x38 0x1a; do
+	# 0x58 is the GP7101 that sets the 3.1in screen's backlight: it sits
+	# on the screen side and answers whenever the screen is connected.
+	# The CST128-A touch firmware at 0x38 only answers reliably at
+	# 400 kHz, and the bus runs at 100 kHz until the overlay is loaded,
+	# so it is a second choice; 0x1a is its bootloader.
+	for a in 0x58 0x38 0x1a; do
 		if i2ctransfer -f -y "$bus" r1@$a > /dev/null 2>&1; then
 			echo "dsi-c42388916"
 			return 0
