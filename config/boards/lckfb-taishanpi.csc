@@ -34,6 +34,9 @@ function post_family_config__tspi_use_radxa_vendor() {
 # Board support files (packages/bsp/lckfb-tspi-1m): screen autodetect,
 # which probes the touch connector at boot and enables the overlay of the
 # attached official MIPI DSI screen.
+# Sound: WirePlumber makes the onboard RK809 the default output and input
+# (it picked HDMI with no monitor attached), and a udev rule routes the
+# RK809 to the speaker connector (the board has no headphone jack).
 function post_family_tweaks_bsp__lckfb_taishanpi_1m_board_files() {
 	display_alert "$BOARD" "Installing board support files" "info"
 	local src="${SRC}/packages/bsp/lckfb-tspi-1m" f mode
