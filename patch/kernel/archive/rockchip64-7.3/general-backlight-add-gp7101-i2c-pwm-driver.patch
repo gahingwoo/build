@@ -43,7 +43,7 @@ new file mode 100644
 index 000000000000..82c74597abb8
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/leds/backlight/lckfb,gp7101-backlight.yaml
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,64 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -58,8 +58,7 @@ index 000000000000..82c74597abb8
 +description: |
 +  The GP7101 converts a duty value written over I2C into a PWM signal.
 +  LCKFB's 3.1 inch MIPI DSI screen for the TaishanPi 1M feeds that signal
-+  to the screen's own backlight driver. Brightness runs from 0 to 254;
-+  the value 255 (100% duty) switches the backlight off and is never used.
++  to the screen's own backlight driver. Brightness runs from 0 to 254.
 +
 +allOf:
 +  - $ref: common.yaml#
@@ -80,6 +79,13 @@ index 000000000000..82c74597abb8
 +    maximum: 254
 +    default: 128
 +
++  lckfb,pwm-inverted:
++    type: boolean
++    description:
++      The backlight gets darker as the duty value rises, and full duty
++      switches it off, as on LCKFB's 3.1 inch screen. The driver then
++      writes 255 minus the brightness.
++
 +required:
 +  - compatible
 +  - reg
@@ -99,6 +105,7 @@ index 000000000000..82c74597abb8
 +            reg = <0x58>;
 +            enable-gpios = <&gpio0 20 GPIO_ACTIVE_HIGH>;
 +            default-brightness = <128>;
++            lckfb,pwm-inverted;
 +        };
 +    };
 diff --git a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
@@ -140,7 +147,7 @@ new file mode 100644
 index 000000000000..e2d170f8aaf7
 --- /dev/null
 +++ b/drivers/video/backlight/gp7101_bl.c
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Backlight driver for the GP7101 I2C-to-PWM converter
@@ -149,9 +156,11 @@ index 000000000000..e2d170f8aaf7
 + * LCKFB 3.1 inch MIPI DSI screen (TaishanPi 1M) that signal sets the
 + * brightness of the screen's own backlight driver.
 + *
-+ * Register 0x03 takes an 8-bit duty value; a larger value is brighter.
-+ * The value 0xff (100% duty) switches the screen's backlight off, so
-+ * the driver never writes it and stops at 254.
++ * Register 0x03 takes an 8-bit duty value. On the LCKFB screen a larger
++ * value is darker and 0xff switches the backlight off, so the device tree
++ * marks it with lckfb,pwm-inverted and the driver writes 255 minus the
++ * brightness: brightness 0 is off and 254 is the brightest step. Without
++ * the property the value is written as is, and 255 is never written.
 + */
 +
 +#include <linux/backlight.h>
@@ -169,6 +178,7 @@ index 000000000000..e2d170f8aaf7
 +struct gp7101_bl {
 +	struct i2c_client *client;
 +	struct gpio_desc *enable_gpio;
++	bool inverted;
 +};
 +
 +static int gp7101_bl_update_status(struct backlight_device *bl)
@@ -180,7 +190,8 @@ index 000000000000..e2d170f8aaf7
 +	brightness = clamp(brightness, 0, GP7101_MAX_BRIGHTNESS);
 +
 +	ret = i2c_smbus_write_byte_data(gp->client, GP7101_REG_PWM8,
-+					brightness);
++					gp->inverted ? 255 - brightness :
++						       brightness);
 +	if (ret)
 +		return ret;
 +
@@ -215,6 +226,7 @@ index 000000000000..e2d170f8aaf7
 +		return dev_err_probe(dev, PTR_ERR(gp->enable_gpio),
 +				     "failed to get enable GPIO\n");
 +
++	gp->inverted = device_property_read_bool(dev, "lckfb,pwm-inverted");
 +	device_property_read_u32(dev, "default-brightness", &brightness);
 +
 +	props.type = BACKLIGHT_RAW;
