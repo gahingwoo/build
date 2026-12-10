@@ -11,6 +11,13 @@
  * GPIO3_C1, backlight enable PWM5 on GPIO0_C4, touch on I2C1 with INT on
  * GPIO1_A0 and RST on GPIO1_A1.
  *
+ * Backlight: the brightness is set by a GP7101 I2C-to-PWM chip on the
+ * screen, at 0x58 on I2C1, not by PWM5 (changing PWM5 had no visible
+ * effect). Register 0x03 takes 0..254, larger is brighter; 0xff turns
+ * the backlight off, and the gp7101 driver never writes it. GPIO0_C4
+ * (the SDK's PWM5) is kept high as the backlight enable; whether it
+ * actually gates the backlight power is untested.
+ *
  * HDMI uses video port 0, so the screen runs on video port 1.
  *
  * Touch: the CST128-A firmware sits at 0x38 and speaks the FocalTech
@@ -37,16 +44,6 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/pinctrl/rockchip.h>
 #include <dt-bindings/soc/rockchip,vop2.h>
-
-&{/} {
-	dsi1_backlight: dsi1-backlight {
-		compatible = "pwm-backlight";
-		pwms = <&pwm5 0 25000 0>;
-		brightness-levels = <20 255>;
-		num-interpolated-steps = <235>;
-		default-brightness-level = <180>;
-	};
-};
 
 &dsi1 {
 	#address-cells = <1>;
@@ -150,6 +147,15 @@
 		touchscreen-size-y = <800>;
 		touchscreen-inverted-x;
 	};
+
+	dsi1_backlight: backlight@58 {
+		compatible = "lckfb,gp7101-backlight";
+		reg = <0x58>;
+		enable-gpios = <&gpio0 RK_PC4 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&dsi1_bl_en>;
+		default-brightness = <128>;
+	};
 };
 
 /*
@@ -158,6 +164,10 @@
  */
 &pinctrl {
 	dsi1-screen {
+		dsi1_bl_en: dsi1-bl-en {
+			rockchip,pins = <0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
 		dsi1_lcd_rst: dsi1-lcd-rst {
 			rockchip,pins = <3 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
@@ -170,10 +180,6 @@
 			rockchip,pins = <1 RK_PA1 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
-};
-
-&pwm5 {
-	status = "okay";
 };
 
 &vp1 {
