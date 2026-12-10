@@ -47,3 +47,12 @@ function post_family_tweaks_bsp__lckfb_taishanpi_1m_board_files() {
 function post_customize_image__lckfb_taishanpi_1m_board_services() {
 	chroot_sdcard systemctl --no-reload enable lckfb-tspi-1m-screen.service
 }
+
+# GNOME images: Phosh, the GNOME-based phone shell, as a second session
+# for the 3.1 inch portrait touchscreen, with the squeekboard on-screen
+# keyboard. GNOME stays the default; Phosh is picked at the login screen.
+function post_customize_image__lckfb_taishanpi_1m_phosh() {
+	[[ "${BUILD_DESKTOP}" == "yes" && "${DESKTOP_ENVIRONMENT}" == "gnome" ]] || return 0
+	display_alert "$BOARD" "Installing Phosh" "info"
+	chroot_sdcard_apt_get_install phosh squeekboard
+}
