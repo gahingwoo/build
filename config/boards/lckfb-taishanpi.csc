@@ -44,7 +44,7 @@ function post_family_tweaks_bsp__lckfb_taishanpi_1m_board_files() {
 		mode=644
 		[[ -x "${f}" ]] && mode=755
 		install -D -m "${mode}" "${f}" "${destination}/${f#"${src}/"}"
-	done < <(find "${src}" -type f -print0)
+	done < <(find "${src}" -path "${src}/phosh" -prune -o -type f -print0)
 }
 
 function post_customize_image__lckfb_taishanpi_1m_board_services() {
@@ -54,8 +54,17 @@ function post_customize_image__lckfb_taishanpi_1m_board_services() {
 # GNOME images: Phosh, the GNOME-based phone shell, as a second session
 # for the 3.1 inch portrait touchscreen, with the squeekboard on-screen
 # keyboard. GNOME stays the default; Phosh is picked at the login screen.
+# Phosh offers only 100% in Settings > Displays on the 480x800 panel, so
+# lckfb-display-scale (packages/bsp/lckfb-tspi-1m/phosh) sets the scale
+# in /etc/phosh/phoc.ini instead.
 function post_customize_image__lckfb_taishanpi_1m_phosh() {
 	[[ "${BUILD_DESKTOP}" == "yes" && "${DESKTOP_ENVIRONMENT}" == "gnome" ]] || return 0
 	display_alert "$BOARD" "Installing Phosh" "info"
-	chroot_sdcard_apt_get_install phosh squeekboard
+	chroot_sdcard_apt_get_install phosh squeekboard gir1.2-gtk-4.0
+	local src="${SRC}/packages/bsp/lckfb-tspi-1m/phosh" f mode
+	while IFS= read -r -d '' f; do
+		mode=644
+		[[ -x "${f}" ]] && mode=755
+		install -D -m "${mode}" "${f}" "${SDCARD}/${f#"${src}/"}"
+	done < <(find "${src}" -type f -print0)
 }
