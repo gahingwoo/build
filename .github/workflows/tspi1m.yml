@@ -1,0 +1,81 @@
+name: Build TSPI 1M images
+
+on:
+  push:
+    branches: [tspi1m-ci]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Boots through the EDK2 firmware on the eMMC: GRUB on an EFI system
+          # partition, no U-Boot, no devicetree line in grub.cfg, so the kernel
+          # gets the firmware's devicetree from the EFI configuration table.
+          - branch: edge
+            flavour: minimal-uefi
+            args: >-
+              BUILD_MINIMAL=yes BUILD_DESKTOP=no PLYMOUTH=no
+              ENABLE_EXTENSIONS=grub
+              UEFI_GRUB_TIMEOUT=3
+              'UEFI_GRUB_TERMINAL=gfxterm serial console'
+              'GRUB_CMDLINE_LINUX_DEFAULT=acpi=off console=ttyS2,1500000 ignore_loglevel'
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          ./compile.sh build BOARD=lckfb-taishanpi BRANCH=${{ matrix.branch }} RELEASE=trixie \
+            ${{ matrix.args }} KERNEL_CONFIGURE=no \
+            COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=no EXPERT=yes
+
+      - name: Inspect image
+        continue-on-error: true
+        run: |
+          set -x
+          ls -l output/images/
+          xz=$(ls output/images/*.img.xz | head -n1)
+          img=/tmp/inspect.img
+          xz -dc "$xz" > "$img"
+          sudo sgdisk -p "$img" || sudo fdisk -l "$img"
+          dd if="$img" bs=512 skip=64 count=8 status=none | hexdump -C | head -n 8
+          dev=$(sudo losetup -fP --show "$img")
+          lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL "$dev"
+          sudo mkdir -p /mnt/img
+          root=$(lsblk -nro NAME,FSTYPE "$dev" | awk '$2=="ext4"{print $1}' | head -n1)
+          efi=$(lsblk -nro NAME,FSTYPE "$dev" | awk '$2=="vfat"{print $1}' | head -n1)
+          sudo mount -o ro "/dev/$root" /mnt/img
+          sudo mount -o ro "/dev/$efi" /mnt/img/boot/efi || sudo mount -o ro "/dev/$efi" /mnt/img/boot
+          find /mnt/img/boot -maxdepth 3 | sort
+          sudo cat /mnt/img/boot/grub/grub.cfg
+          cat /mnt/img/etc/default/grub.d/*.cfg
+          grep -n devicetree /mnt/img/boot/grub/grub.cfg || echo "no devicetree in grub.cfg"
+          cat /mnt/img/etc/fstab
+          grep -E "CONFIG_(EFI|EFI_STUB|SYSFB|SYSFB_SIMPLEFB|DRM_SIMPLEDRM|FB_SIMPLE|FRAMEBUFFER_CONSOLE|DRM_FBDEV_EMULATION|TOUCHSCREEN_EDT_FT5X06|I2C_RK3X)=" /mnt/img/boot/config-*
+          find /mnt/img/lib/modules -name 'simpledrm*' -o -name 'edt-ft5x06*'
+          sudo umount /mnt/img/boot/efi /mnt/img/boot 2>/dev/null || true
+          sudo umount /mnt/img
+          sudo losetup -d "$dev"
+          rm -f "$img"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lckfb-taishanpi-${{ matrix.branch }}-trixie-${{ matrix.flavour }}
+          path: output/images/
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs-${{ matrix.branch }}-${{ matrix.flavour }}
+          path: output/logs/
