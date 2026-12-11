@@ -23,7 +23,16 @@ jobs:
               ENABLE_EXTENSIONS=grub
               UEFI_GRUB_TIMEOUT=3
               'UEFI_GRUB_TERMINAL=gfxterm serial console'
-              'GRUB_CMDLINE_LINUX_DEFAULT=acpi=off console=ttyS2,1500000 ignore_loglevel'
+            # The command line parser keeps only the text after the last '=' of
+            # a parameter, so the kernel cmdline goes in through a config file.
+            # The edge kernel has no ACPI: acpi=off is not needed. GRUB adds
+            # console=tty0 console=ttyS2 (no speed) and loglevel=3 after this;
+            # ignore_loglevel keeps all kernel messages on the screen and serial.
+            userconf: |
+              declare -g GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS2,1500000 ignore_loglevel"
+              function extension_prepare_config__tspi1m_uefi_test_tools() {
+              	add_packages_to_image evtest
+              }
     steps:
       - name: Free disk space
         run: |
@@ -33,9 +42,18 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Write userpatches config
+        if: matrix.userconf != ''
+        env:
+          USERCONF: ${{ matrix.userconf }}
+        run: |
+          mkdir -p userpatches
+          printf '%s' "$USERCONF" > userpatches/config-ci.conf
+          cat userpatches/config-ci.conf
+
       - name: Build
         run: |
-          ./compile.sh build BOARD=lckfb-taishanpi BRANCH=${{ matrix.branch }} RELEASE=trixie \
+          ./compile.sh build ${{ matrix.userconf != '' && 'ci' || '' }} BOARD=lckfb-taishanpi BRANCH=${{ matrix.branch }} RELEASE=trixie \
             ${{ matrix.args }} KERNEL_CONFIGURE=no \
             COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=no EXPERT=yes
 
@@ -50,14 +68,17 @@ jobs:
           sudo sgdisk -p "$img" || sudo fdisk -l "$img"
           dd if="$img" bs=512 skip=64 count=8 status=none | hexdump -C | head -n 8
           dev=$(sudo losetup -fP --show "$img")
-          lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL "$dev"
+          sudo blkid "$dev"p*
           sudo mkdir -p /mnt/img
-          root=$(lsblk -nro NAME,FSTYPE "$dev" | awk '$2=="ext4"{print $1}' | head -n1)
-          efi=$(lsblk -nro NAME,FSTYPE "$dev" | awk '$2=="vfat"{print $1}' | head -n1)
-          sudo mount -o ro "/dev/$root" /mnt/img
-          sudo mount -o ro "/dev/$efi" /mnt/img/boot/efi || sudo mount -o ro "/dev/$efi" /mnt/img/boot
+          # no udev on the runner: lsblk shows no FSTYPE, ask blkid
+          root=$(sudo blkid -t TYPE=ext4 -o device "$dev"p* | head -n1)
+          efi=$(sudo blkid -t TYPE=vfat -o device "$dev"p* | head -n1)
+          sudo mount -o ro "$root" /mnt/img
+          sudo mount -o ro "$efi" /mnt/img/boot/efi
           find /mnt/img/boot -maxdepth 3 | sort
           sudo cat /mnt/img/boot/grub/grub.cfg
+          grep -n "^\s*linux" /mnt/img/boot/grub/grub.cfg
+          grep -c evtest /mnt/img/var/lib/dpkg/status
           cat /mnt/img/etc/default/grub.d/*.cfg
           grep -n devicetree /mnt/img/boot/grub/grub.cfg || echo "no devicetree in grub.cfg"
           cat /mnt/img/etc/fstab
