@@ -1,0 +1,787 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiaxing Hu <gahing@gahingwoo.com>
+Date: Fri, 11 Dec 2026 00:14:03 +1300
+Subject: [PATCH] accel: rocket: TEST ONLY: switches for the RK356x
+ weight-fetch wall
+
+Never part of a patch. One module parameter per lead, each defaulting
+to what RFC v4 does, so that one TSPI 1M session can change one thing
+at a time and read the NPU after every job:
+
+  amount_scale     PC_DATA_AMOUNT scale, 2 (rocket) or 1 (rk356x)
+  spointer         S_POINTER MMIO writes: rocket's, none (the vendor's
+                   single-core path), pointer clears, or all five units
+  op_en            OP_EN held until the IRQ, or the vendor's 1 -> 0 pulse
+  vendor_seq       rknpu_job_subcore_commit{,_pc}() order and values
+  dump             PC, unit status, config, the old amount counters at
+                   0x8034/0x8038/0x803c and the NPU MMU, before OP_EN,
+                   after it, and at the IRQ or the timeout
+  qos_prio/dump    the QoS block at 0xfe180008 the vendor exposes
+  clk_first        clocks running before every later domain power-on
+  pm_hold          no domain power cycle between jobs
+  npu_rate_mhz     "npu" clock rate at probe and every resume, <= 400
+  rate_kick        step through a second rate first, so TF-A reprograms
+  midgy_kick       RFC v4's SCMI 600 -> 1000 MHz kick, off by default
+
+Everything is inert unless the core is rockchip,rk3568-rknn-core. The
+RFC v4 noc_init() now runs only with midgy_kick=1: the test plan caps
+the NPU clock at 400 MHz so TF-A never switches it to the PVTPLL.
+---
+ drivers/accel/rocket/Makefile             |   3 +-
+ drivers/accel/rocket/rocket_core.c        |  15 +-
+ drivers/accel/rocket/rocket_core.h        |   4 +
+ drivers/accel/rocket/rocket_drv.c         |   3 +
+ drivers/accel/rocket/rocket_job.c         |  41 +-
+ drivers/accel/rocket/rocket_rk356x_test.c | 501 ++++++++++++++++++++++
+ drivers/accel/rocket/rocket_rk356x_test.h |  41 ++
+ 7 files changed, 594 insertions(+), 14 deletions(-)
+ create mode 100644 drivers/accel/rocket/rocket_rk356x_test.c
+ create mode 100644 drivers/accel/rocket/rocket_rk356x_test.h
+
+diff --git a/drivers/accel/rocket/Makefile b/drivers/accel/rocket/Makefile
+index e0944b3e6..dcfc8eea9 100644
+--- a/drivers/accel/rocket/Makefile
++++ b/drivers/accel/rocket/Makefile
+@@ -8,4 +8,5 @@ rocket-y := \
+ 	rocket_devfreq.o \
+ 	rocket_drv.o \
+ 	rocket_gem.o \
+-	rocket_job.o
++	rocket_job.o \
++	rocket_rk356x_test.o
+diff --git a/drivers/accel/rocket/rocket_core.c b/drivers/accel/rocket/rocket_core.c
+index a50a8023d..04a3aa691 100644
+--- a/drivers/accel/rocket/rocket_core.c
++++ b/drivers/accel/rocket/rocket_core.c
+@@ -16,6 +16,7 @@
+ #include "rocket_drv.h"
+ #include "rocket_device.h"
+ #include "rocket_job.h"
++#include "rocket_rk356x_test.h"
+ 
+ int rocket_core_init(struct rocket_core *core)
+ {
+@@ -100,6 +101,14 @@ int rocket_core_init(struct rocket_core *core)
+ 		return err;
+ 	}
+ 
++	err = rkt_core_init(core);
++	if (err) {
++		rocket_job_fini(core);
++		iommu_group_put(core->iommu_group);
++		core->iommu_group = NULL;
++		return err;
++	}
++
+ 	pm_runtime_use_autosuspend(dev);
+ 
+ 	/*
+@@ -118,7 +127,7 @@ int rocket_core_init(struct rocket_core *core)
+ 		return err;
+ 	}
+ 
+-	if (core->soc->noc_init) {
++	if (core->soc->noc_init && rkt_midgy_kick) {
+ 		err = core->soc->noc_init(core);
+ 		if (err) {
+ 			pm_runtime_put_sync(dev);
+@@ -135,11 +144,15 @@ int rocket_core_init(struct rocket_core *core)
+ 
+ 	dev_info(dev, "Rockchip NPU core %d version: %d\n", core->index, version);
+ 
++	rkt_core_init_late(core);
++
+ 	return 0;
+ }
+ 
+ void rocket_core_fini(struct rocket_core *core)
+ {
++	rkt_core_fini(core);
++
+ 	pm_runtime_dont_use_autosuspend(core->dev);
+ 	pm_runtime_disable(core->dev);
+ 
+diff --git a/drivers/accel/rocket/rocket_core.h b/drivers/accel/rocket/rocket_core.h
+index e66e27902..9bd13abc9 100644
+--- a/drivers/accel/rocket/rocket_core.h
++++ b/drivers/accel/rocket/rocket_core.h
+@@ -29,6 +29,7 @@
+ 	writel(value, (core)->core_iomem + (REG_CORE_##reg) - REG_CORE_S_STATUS)
+ 
+ struct rocket_core;
++struct rkt_state;
+ 
+ /* Per-SoC differences, selected by the of_device_id match data. */
+ struct rocket_soc_data {
+@@ -65,6 +66,9 @@ struct rocket_core {
+ 	/* the VM whose IOMMU domain is attached, holding a reference on it */
+ 	struct rocket_vm *attached_vm;
+ 
++	/* TEST ONLY: state of the RK356x test switches, rocket_rk356x_test.c */
++	struct rkt_state *rkt;
++
+ 	struct mutex job_lock;
+ 	struct rocket_job *in_flight_job;
+ 
+diff --git a/drivers/accel/rocket/rocket_drv.c b/drivers/accel/rocket/rocket_drv.c
+index 06f00665b..2f1179194 100644
+--- a/drivers/accel/rocket/rocket_drv.c
++++ b/drivers/accel/rocket/rocket_drv.c
+@@ -19,6 +19,7 @@
+ #include "rocket_drv.h"
+ #include "rocket_gem.h"
+ #include "rocket_job.h"
++#include "rocket_rk356x_test.h"
+ 
+ /*
+  * Facade device, used to expose a single DRM device to userspace, that
+@@ -425,6 +426,8 @@ static int rocket_device_runtime_resume(struct device *dev)
+ 
+ 	atomic_inc(&rdev->active_cores);
+ 
++	rkt_runtime_resume(&rdev->cores[core]);
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index 382ea8fe7..162a82c07 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -20,6 +20,7 @@
+ #include "rocket_drv.h"
+ #include "rocket_job.h"
+ #include "rocket_registers.h"
++#include "rocket_rk356x_test.h"
+ 
+ #define JOB_TIMEOUT_MS 500
+ 
+@@ -147,23 +148,32 @@ static void rocket_job_hw_submit(struct rocket_core *core, struct rocket_job *jo
+ 	task = &job->tasks[job->next_task_idx];
+ 	job->next_task_idx++;
+ 
+-	rocket_pc_writel(core, BASE_ADDRESS, 0x1);
++	/* TEST ONLY: the whole vendor sequence, when asked for */
++	if (rkt_hw_submit(core, task)) {
++		rocket_devfreq_record_busy(core);
++		return;
++	}
+ 
+-	 /* From rknpu, in the TRM this bit is marked as reserved */
+-	extra_bit = 0x10000000 * core->index;
+-	rocket_cna_writel(core, S_POINTER, CNA_S_POINTER_POINTER_PP_EN(1) |
+-					   CNA_S_POINTER_EXECUTER_PP_EN(1) |
+-					   CNA_S_POINTER_POINTER_PP_MODE(1) |
+-					   extra_bit);
++	rocket_pc_writel(core, BASE_ADDRESS, 0x1);
+ 
+-	rocket_core_writel(core, S_POINTER, CORE_S_POINTER_POINTER_PP_EN(1) |
+-					    CORE_S_POINTER_EXECUTER_PP_EN(1) |
+-					    CORE_S_POINTER_POINTER_PP_MODE(1) |
+-					    extra_bit);
++	if (!rkt_write_spointers(core)) {
++		 /* From rknpu, in the TRM this bit is marked as reserved */
++		extra_bit = 0x10000000 * core->index;
++		rocket_cna_writel(core, S_POINTER, CNA_S_POINTER_POINTER_PP_EN(1) |
++						   CNA_S_POINTER_EXECUTER_PP_EN(1) |
++						   CNA_S_POINTER_POINTER_PP_MODE(1) |
++						   extra_bit);
++
++		rocket_core_writel(core, S_POINTER, CORE_S_POINTER_POINTER_PP_EN(1) |
++						    CORE_S_POINTER_EXECUTER_PP_EN(1) |
++						    CORE_S_POINTER_POINTER_PP_MODE(1) |
++						    extra_bit);
++	}
+ 
+ 	rocket_pc_writel(core, BASE_ADDRESS, task->regcmd);
+ 	rocket_pc_writel(core, REGISTER_AMOUNTS,
+-			 PC_REGISTER_AMOUNTS_PC_DATA_AMOUNT((task->regcmd_count + 1) / 2 - 1));
++			 PC_REGISTER_AMOUNTS_PC_DATA_AMOUNT(rkt_data_amount(core,
++									    task->regcmd_count)));
+ 
+ 	rocket_pc_writel(core, INTERRUPT_MASK, PC_INTERRUPT_MASK_DPU_0 | PC_INTERRUPT_MASK_DPU_1);
+ 	rocket_pc_writel(core, INTERRUPT_CLEAR, PC_INTERRUPT_CLEAR_DPU_0 | PC_INTERRUPT_CLEAR_DPU_1);
+@@ -184,8 +194,12 @@ static void rocket_job_hw_submit(struct rocket_core *core, struct rocket_job *jo
+ 
+ 	rocket_devfreq_record_busy(core);
+ 
++	rkt_before_op_en(core);
++
+ 	rocket_pc_writel(core, OPERATION_ENABLE, PC_OPERATION_ENABLE_OP_EN(1));
+ 
++	rkt_after_op_en(core);
++
+ 	dev_dbg(core->dev, "Submitted regcmd at 0x%llx to core %d", task->regcmd, core->index);
+ }
+ 
+@@ -421,6 +435,8 @@ static void rocket_job_handle_irq(struct rocket_core *core)
+ 		 * OPERATION_ENABLE too, and outside the lock this zero can land
+ 		 * after that one and stop a task that has only just started.
+ 		 */
++		rkt_job_end(core, "irq");
++
+ 		rocket_pc_writel(core, OPERATION_ENABLE, 0x0);
+ 		rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
+ 
+@@ -489,6 +505,7 @@ rocket_reset(struct rocket_core *core, struct drm_sched_job *bad)
+ 	 */
+ 	scoped_guard(mutex, &core->job_lock) {
+ 		if (pm_runtime_get_if_active(core->dev) > 0) {
++			rkt_job_end(core, "timeout");
+ 			rocket_pc_writel(core, INTERRUPT_MASK, 0x0);
+ 			rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
+ 			pm_runtime_put_autosuspend(core->dev);
+diff --git a/drivers/accel/rocket/rocket_rk356x_test.c b/drivers/accel/rocket/rocket_rk356x_test.c
+new file mode 100644
+index 000000000..876ea278b
+--- /dev/null
++++ b/drivers/accel/rocket/rocket_rk356x_test.c
+@@ -0,0 +1,501 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright 2026 Jiaxing Hu <gahing@gahingwoo.com> */
++
++/*
++ * TEST ONLY, never part of a patch: switches for the RK356x weight-fetch
++ * wall. See rocket_rk356x_test.h.
++ *
++ * Everything here is inert unless the core is "rockchip,rk3568-rknn-core";
++ * with every parameter at its default the driver behaves as RFC v4 does.
++ *
++ * Vendor sources these mirror (rknpu 0.9.8, the copy read for this branch
++ * is the pristine 567401fe1 drivers/rknpu of the RK3576 vendor kernel):
++ *   rknpu_job.c  rknpu_job_subcore_commit()     PC_DATA_ADDR = 1 first
++ *   rknpu_job.c  rknpu_job_subcore_commit_pc()  the rest of the submit
++ *   rknpu_job.c  rknpu_clear_rw_amount()        0x80000101, 0x101 to 0x8010
++ *   rknpu_job.c  rknpu_set_bw_priority()        0xfe180008 (+0x0/+0x8/+0xc)
++ *   rknpu_drv.c  rk356x_rknpu_config            scale 1, 12-bit task number,
++ *                                               old amount set 0x8010..0x803c
++ *   rknpu_drv.c  rknpu_power_on()               clocks before the domain
++ *   rknpu_devfreq.c rknpu_devfreq_runtime_resume() SCMI rate set per resume
++ */
++
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/sizes.h>
++#include <linux/workqueue.h>
++
++#include "rocket_core.h"
++#include "rocket_job.h"
++#include "rocket_registers.h"
++#include "rocket_rk356x_test.h"
++
++/* (a) PC_DATA_AMOUNT scale */
++static int amount_scale = 2;
++module_param(amount_scale, int, 0644);
++MODULE_PARM_DESC(amount_scale,
++		 "TEST: PC_DATA_AMOUNT = (regcmd_count + s - 1) / s - 1; 2 = RFC v4 (default), 1 = vendor rk356x");
++
++/* (b) S_POINTER MMIO writes before the submit */
++static int spointer;
++module_param(spointer, int, 0644);
++MODULE_PARM_DESC(spointer,
++		 "TEST: 0 = RFC v4 (CNA+CORE 0xe, default), 1 = none (vendor single core), 2 = CNA+CORE pointer clears then 0xe, 3 = 0xe on CNA, CMAC, CORE, DPU, RDMA");
++
++/* (c) OP_EN sequence */
++static int op_en;
++module_param(op_en, int, 0644);
++MODULE_PARM_DESC(op_en,
++		 "TEST: 0 = RFC v4 (1 at submit, 0 in the IRQ thread, default), 1 = vendor pulse (1 then 0 at submit)");
++
++/* (d) the vendor's whole PC sequence */
++static bool vendor_seq;
++module_param(vendor_seq, bool, 0644);
++MODULE_PARM_DESC(vendor_seq,
++		 "TEST: submit with rknpu_job_subcore_commit{,_pc}() order and values for rk356x (overrides amount_scale, spointer, op_en)");
++
++static uint vendor_int_mask = 0x300;
++module_param(vendor_int_mask, uint, 0644);
++MODULE_PARM_DESC(vendor_int_mask, "TEST: INT_MASK and INT_CLEAR in vendor_seq (task->int_mask; 0x300 = DPU groups)");
++
++static uint vendor_pp = 1;
++module_param(vendor_pp, uint, 0644);
++MODULE_PARM_DESC(vendor_pp, "TEST: task_pp_en in vendor_seq's PC_TASK_CON ((0x6 | pp) << 12 | 1)");
++
++/* (e) register dumps */
++static uint dump;
++module_param(dump, uint, 0644);
++MODULE_PARM_DESC(dump,
++		 "TEST: bit0 dump at job end (IRQ or timeout) and clear the counters before OP_EN, bit1 also dump just before OP_EN, bit2 also dump dump_delay_ms after OP_EN");
++
++static uint dump_delay_ms = 10;
++module_param(dump_delay_ms, uint, 0644);
++MODULE_PARM_DESC(dump_delay_ms, "TEST: delay of the bit2 dump");
++
++/* (f) the rest of the vendor rk356x path */
++static int qos_prio = -1;
++module_param(qos_prio, int, 0644);
++MODULE_PARM_DESC(qos_prio,
++		 "TEST: write this to the NPU QoS priority at 0xfe180008 before every OP_EN (-1 = never touch the QoS block, default)");
++
++static bool qos_dump;
++module_param(qos_dump, bool, 0644);
++MODULE_PARM_DESC(qos_dump, "TEST: also read the NPU QoS registers 0xfe180008..0xfe180018 in every dump");
++
++static bool clk_first;
++module_param(clk_first, bool, 0444);
++MODULE_PARM_DESC(clk_first,
++		 "TEST: enable the core clocks at probe and hold them, so every later power-domain power-on finds them running (vendor rknpu_power_on order)");
++
++static bool pm_hold;
++module_param(pm_hold, bool, 0444);
++MODULE_PARM_DESC(pm_hold, "TEST: hold the core runtime-resumed from probe to remove (no power-domain cycle between jobs)");
++
++static uint npu_rate_mhz;
++module_param(npu_rate_mhz, uint, 0444);
++MODULE_PARM_DESC(npu_rate_mhz,
++		 "TEST: set the \"npu\" clock to this rate at probe and on every runtime resume (0 = leave the DT rate, default; refused above 400)");
++
++static bool rate_kick;
++module_param(rate_kick, bool, 0444);
++MODULE_PARM_DESC(rate_kick,
++		 "TEST: with npu_rate_mhz, step through a second rate (200 or 300 MHz) first on every resume, so the firmware reprograms the clock");
++
++bool rkt_midgy_kick;
++module_param_named(midgy_kick, rkt_midgy_kick, bool, 0444);
++MODULE_PARM_DESC(midgy_kick,
++		 "TEST: RFC v4 rk3568_noc_init() SCMI 600 -> 1000 MHz kick (PVTPLL). Default off; above the 400 MHz cap of the test plan");
++
++#define RKT_MAX_MHZ		400
++#define RKT_CNT_CLR		0x8010
++#define RKT_CNT_DT_WR		0x8034
++#define RKT_CNT_DT_RD		0x8038
++#define RKT_CNT_WT_RD		0x803c
++#define RKT_QOS_BASE		0xfe180000
++#define RKT_MMU_LEN		0x40
++
++struct rkt_state {
++	struct rocket_core *core;
++	/* the whole 64 KiB NPU window; nothing at or above 0xf000 is touched */
++	void __iomem *npu;
++	void __iomem *mmu;
++	void __iomem *qos;
++	struct delayed_work dwork;
++	bool clks_held;
++	bool pm_held;
++	unsigned int seq;
++};
++
++struct rkt_reg {
++	u16 off;
++	const char *name;
++};
++
++/*
++ * Read-only during a dump. The blocks are the ones the vendor's RK3566
++ * command stream writes (PC, CNA 0x1000, CMAC 0x2000, CORE 0x3000,
++ * DPU 0x4000, DPU_RDMA 0x5000) plus the old amount set at 0x8000 that
++ * rk356x_rknpu_config reads. 0xf000 is never read: GLOBAL_OP_EN at 0xf008
++ * hung the RK3568 NoC (issue #1, 2026-06-25).
++ */
++static const struct rkt_reg rkt_pc[] = {
++	{ 0x0008, "op_en" }, { 0x0010, "base" }, { 0x0014, "amount" },
++	{ 0x0020, "imask" }, { 0x0028, "istat" }, { 0x002c, "iraw" },
++	{ 0x0030, "taskcon" }, { 0x0034, "dmabase" }, { 0x003c, "taskst" },
++	{ 0x0000, "ver" }, { 0x0004, "vnum" },
++};
++
++static const struct rkt_reg rkt_units[] = {
++	{ 0x1000, "cna.st" }, { 0x1004, "cna.ptr" }, { 0x1008, "cna.op" },
++	{ 0x2000, "cmac.st" }, { 0x2004, "cmac.ptr" }, { 0x2008, "cmac.op" },
++	{ 0x3000, "core.st" }, { 0x3004, "core.ptr" }, { 0x3008, "core.op" },
++	{ 0x4000, "dpu.st" }, { 0x4004, "dpu.ptr" }, { 0x4008, "dpu.op" },
++	{ 0x5000, "rdma.st" }, { 0x5004, "rdma.ptr" }, { 0x5008, "rdma.op" },
++};
++
++static const struct rkt_reg rkt_cfg[] = {
++	{ 0x100c, "cna.con1" }, { 0x1010, "cna.con2" }, { 0x1020, "cna.dsz0" },
++	{ 0x1024, "cna.dsz1" }, { 0x1030, "cna.wsz0" }, { 0x1038, "cna.wsz2" },
++	{ 0x1040, "cna.cbuf0" }, { 0x1044, "cna.cbuf1" }, { 0x1070, "cna.feat" },
++	{ 0x1090, "cna.clkgate" }, { 0x1110, "cna.wt" },
++	{ 0x1210, "cna.1210" }, { 0x1234, "cna.1234" }, { 0x1280, "cna.1280" },
++	{ 0x1284, "cna.1284" }, { 0x200c, "cmac.cfg" }, { 0x300c, "core.300c" },
++	{ 0x3010, "core.3010" }, { 0x400c, "dpu.mode" }, { 0x4010, "dpu.fmt" },
++	{ 0x4020, "dpu.dst" },
++};
++
++static const struct rkt_reg rkt_cnt[] = {
++	{ RKT_CNT_CLR, "clr" }, { RKT_CNT_DT_WR, "dt_wr" },
++	{ RKT_CNT_DT_RD, "dt_rd" }, { RKT_CNT_WT_RD, "wt_rd" },
++};
++
++/* rk_iommu: DTE_ADDR, STATUS, PAGE_FAULT_ADDR, INT_RAWSTAT, INT_MASK, INT_STATUS, AUTO_GATING */
++static const struct rkt_reg rkt_mmu[] = {
++	{ 0x00, "dte" }, { 0x04, "status" }, { 0x0c, "pf_addr" },
++	{ 0x14, "int_raw" }, { 0x1c, "int_mask" }, { 0x20, "int_stat" },
++	{ 0x24, "autogate" },
++};
++
++/* QoS generator: PRIORITY, MODE, BANDWIDTH, SATURATION, EXTCONTROL */
++static const struct rkt_reg rkt_qos[] = {
++	{ 0x08, "prio" }, { 0x0c, "mode" }, { 0x10, "bw" }, { 0x14, "sat" },
++	{ 0x18, "ext" },
++};
++
++static void rkt_line(struct rkt_state *st, const char *tag, const char *block,
++		     void __iomem *base, const struct rkt_reg *regs, unsigned int n)
++{
++	char buf[512];
++	int len = 0;
++	unsigned int i;
++
++	for (i = 0; i < n; i++)
++		len += scnprintf(buf + len, sizeof(buf) - len, " %s=%08x",
++				 regs[i].name, readl(base + regs[i].off));
++
++	dev_info(st->core->dev, "rkt %u %s %s:%s\n", st->seq, tag, block, buf);
++}
++
++static void rkt_dump(struct rkt_state *st, const char *tag)
++{
++	void __iomem *b = st->npu;
++
++	rkt_line(st, tag, "pc", b, rkt_pc, ARRAY_SIZE(rkt_pc));
++	rkt_line(st, tag, "units", b, rkt_units, ARRAY_SIZE(rkt_units));
++	rkt_line(st, tag, "cfg", b, rkt_cfg, ARRAY_SIZE(rkt_cfg));
++	rkt_line(st, tag, "cnt", b, rkt_cnt, ARRAY_SIZE(rkt_cnt));
++	if (st->mmu)
++		rkt_line(st, tag, "mmu", st->mmu, rkt_mmu, ARRAY_SIZE(rkt_mmu));
++	if (st->qos && qos_dump)
++		rkt_line(st, tag, "qos", st->qos, rkt_qos, ARRAY_SIZE(rkt_qos));
++
++	/* the one line to grep for */
++	dev_info(st->core->dev,
++		 "rkt %u %s SUMMARY wt_rd=%08x dt_rd=%08x dt_wr=%08x taskst=%08x iraw=%08x cna.ptr=%08x cmac.ptr=%08x dpu.ptr=%08x rdma.ptr=%08x\n",
++		 st->seq, tag, readl(b + RKT_CNT_WT_RD), readl(b + RKT_CNT_DT_RD),
++		 readl(b + RKT_CNT_DT_WR), readl(b + 0x003c), readl(b + 0x002c),
++		 readl(b + 0x1004), readl(b + 0x2004), readl(b + 0x4004),
++		 readl(b + 0x5004));
++}
++
++static void rkt_dwork_fn(struct work_struct *work)
++{
++	struct rkt_state *st = container_of(to_delayed_work(work),
++					    struct rkt_state, dwork);
++	struct device *dev = st->core->dev;
++
++	if (pm_runtime_get_if_active(dev) > 0) {
++		rkt_dump(st, "delayed");
++		pm_runtime_put_autosuspend(dev);
++	}
++}
++
++static void rkt_print_clocks(struct rocket_core *core, const char *when)
++{
++	unsigned int i;
++
++	for (i = 0; i < core->soc->num_clks; i++)
++		dev_info(core->dev, "rkt clk %s %s = %lu Hz\n", when,
++			 core->clks[i].id, clk_get_rate(core->clks[i].clk));
++}
++
++int rkt_core_init(struct rocket_core *core)
++{
++	struct device *dev = core->dev;
++	struct platform_device *pdev = to_platform_device(dev);
++	struct device_node *mmu_np;
++	struct resource *res, mmu_res;
++	struct rkt_state *st;
++	int err;
++
++	if (!of_device_is_compatible(dev->of_node, "rockchip,rk3568-rknn-core"))
++		return 0;
++
++	st = devm_kzalloc(dev, sizeof(*st), GFP_KERNEL);
++	if (!st)
++		return -ENOMEM;
++	st->core = core;
++	INIT_DELAYED_WORK(&st->dwork, rkt_dwork_fn);
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pc");
++	if (!res)
++		return -ENODEV;
++	st->npu = devm_ioremap(dev, res->start, SZ_64K);
++	if (!st->npu)
++		return -ENOMEM;
++
++	mmu_np = of_parse_phandle(dev->of_node, "iommus", 0);
++	if (mmu_np) {
++		if (!of_address_to_resource(mmu_np, 0, &mmu_res))
++			st->mmu = devm_ioremap(dev, mmu_res.start, RKT_MMU_LEN);
++		of_node_put(mmu_np);
++	}
++
++	if (qos_prio >= 0 || qos_dump) {
++		st->qos = devm_ioremap(dev, RKT_QOS_BASE, SZ_4K);
++		if (!st->qos)
++			return -ENOMEM;
++	}
++
++	if (npu_rate_mhz > RKT_MAX_MHZ) {
++		dev_err(dev, "rkt: npu_rate_mhz=%u is above the %u MHz cap, refusing\n",
++			npu_rate_mhz, RKT_MAX_MHZ);
++		return -EINVAL;
++	}
++
++	if (clk_first) {
++		err = clk_bulk_prepare_enable(core->soc->num_clks, core->clks);
++		if (err)
++			return err;
++		st->clks_held = true;
++	}
++
++	core->rkt = st;
++
++	dev_info(dev, "rkt TEST BUILD: amount_scale=%d spointer=%d op_en=%d vendor_seq=%d int_mask=%#x pp=%u dump=%#x qos_prio=%d qos_dump=%d clk_first=%d pm_hold=%d npu_rate_mhz=%u rate_kick=%d midgy_kick=%d\n",
++		 amount_scale, spointer, op_en, vendor_seq, vendor_int_mask,
++		 vendor_pp, dump, qos_prio, qos_dump, clk_first, pm_hold,
++		 npu_rate_mhz, rate_kick, rkt_midgy_kick);
++	rkt_print_clocks(core, "probe");
++
++	return 0;
++}
++
++static void rkt_set_rate(struct rocket_core *core)
++{
++	struct clk *npu = core->clks[2].clk;
++	unsigned long rate = npu_rate_mhz * 1000000UL;
++	int err;
++
++	if (!npu_rate_mhz)
++		return;
++
++	if (rate_kick) {
++		unsigned long alt = npu_rate_mhz == 200 ? 300000000UL : 200000000UL;
++
++		err = clk_set_rate(npu, alt);
++		if (err)
++			dev_warn(core->dev, "rkt: kick to %lu Hz failed: %d\n", alt, err);
++	}
++
++	err = clk_set_rate(npu, rate);
++	if (err)
++		dev_warn(core->dev, "rkt: setting %lu Hz failed: %d\n", rate, err);
++}
++
++void rkt_core_init_late(struct rocket_core *core)
++{
++	struct rkt_state *st = core->rkt;
++
++	if (!st)
++		return;
++
++	if (pm_hold && !pm_runtime_resume_and_get(core->dev))
++		st->pm_held = true;
++
++	/* npu_rate_mhz is applied from runtime resume; show what it gave. */
++	if (pm_runtime_resume_and_get(core->dev) == 0) {
++		rkt_print_clocks(core, "awake");
++		if (dump)
++			rkt_dump(st, "probe");
++		pm_runtime_mark_last_busy(core->dev);
++		pm_runtime_put_autosuspend(core->dev);
++	}
++}
++
++void rkt_core_fini(struct rocket_core *core)
++{
++	struct rkt_state *st = core->rkt;
++
++	if (!st)
++		return;
++
++	cancel_delayed_work_sync(&st->dwork);
++
++	if (st->pm_held) {
++		pm_runtime_put_sync(core->dev);
++		st->pm_held = false;
++	}
++
++	if (st->clks_held) {
++		clk_bulk_disable_unprepare(core->soc->num_clks, core->clks);
++		st->clks_held = false;
++	}
++
++	core->rkt = NULL;
++}
++
++void rkt_runtime_resume(struct rocket_core *core)
++{
++	if (core->rkt)
++		rkt_set_rate(core);
++}
++
++bool rkt_write_spointers(struct rocket_core *core)
++{
++	struct rkt_state *st = core->rkt;
++	u32 pp = CNA_S_POINTER_POINTER_PP_EN(1) |
++		 CNA_S_POINTER_EXECUTER_PP_EN(1) |
++		 CNA_S_POINTER_POINTER_PP_MODE(1);
++	u32 clr = CNA_S_POINTER_POINTER_PP_CLEAR(1) |
++		  CNA_S_POINTER_EXECUTER_PP_CLEAR(1);
++
++	if (!st || spointer == 0)
++		return false;
++
++	switch (spointer) {
++	case 1:
++		/* rknpu_job_subcore_commit_pc(): only when num_irqs > 1 */
++		break;
++	case 2:
++		writel(clr, st->npu + 0x1004);
++		writel(clr, st->npu + 0x3004);
++		writel(pp, st->npu + 0x1004);
++		writel(pp, st->npu + 0x3004);
++		break;
++	case 3:
++		writel(pp, st->npu + 0x1004);
++		writel(pp, st->npu + 0x2004);
++		writel(pp, st->npu + 0x3004);
++		writel(pp, st->npu + 0x4004);
++		writel(pp, st->npu + 0x5004);
++		break;
++	default:
++		return false;
++	}
++
++	return true;
++}
++
++u32 rkt_data_amount(struct rocket_core *core, u32 regcmd_count)
++{
++	int s = core->rkt && amount_scale == 1 ? 1 : 2;
++
++	return (regcmd_count + s - 1) / s - 1;
++}
++
++void rkt_before_op_en(struct rocket_core *core)
++{
++	struct rkt_state *st = core->rkt;
++
++	if (!st)
++		return;
++
++	st->seq++;
++
++	if (dump) {
++		/* rknpu_clear_rw_amount(), pc_dma_ctrl == 0 branch */
++		writel(0x80000101, st->npu + RKT_CNT_CLR);
++		writel(0x00000101, st->npu + RKT_CNT_CLR);
++	}
++
++	if (st->qos && qos_prio >= 0)
++		writel(qos_prio, st->qos + 0x08);
++
++	if (dump & 2)
++		rkt_dump(st, "pre");
++}
++
++void rkt_after_op_en(struct rocket_core *core)
++{
++	struct rkt_state *st = core->rkt;
++
++	if (!st)
++		return;
++
++	if (op_en == 1)
++		rocket_pc_writel(core, OPERATION_ENABLE, 0x0);
++
++	if (dump & 4)
++		schedule_delayed_work(&st->dwork, msecs_to_jiffies(dump_delay_ms));
++}
++
++bool rkt_hw_submit(struct rocket_core *core, struct rocket_task *task)
++{
++	struct rkt_state *st = core->rkt;
++
++	if (!st || !vendor_seq)
++		return false;
++
++	/* rknpu_job_subcore_commit(): "switch to slave mode" */
++	writel(0x1, st->npu + REG_PC_BASE_ADDRESS);
++
++	/* rknpu_job_subcore_commit_pc(), rk356x_rknpu_config, pc_dma_ctrl = 0 */
++	writel(lower_32_bits(task->regcmd), st->npu + REG_PC_BASE_ADDRESS);
++	/* (regcfg_amount + 4 + 1 - 1) / 1 - 1; regcmd_count includes the 4 */
++	writel(task->regcmd_count - 1, st->npu + REG_PC_REGISTER_AMOUNTS);
++	writel(vendor_int_mask, st->npu + REG_PC_INTERRUPT_MASK);
++	writel(vendor_int_mask, st->npu + REG_PC_INTERRUPT_CLEAR);
++	writel(((0x6 | (vendor_pp & 1)) << 12) | 1, st->npu + REG_PC_TASK_CON);
++	writel(0x0, st->npu + REG_PC_TASK_DMA_BASE_ADDR);
++
++	rkt_before_op_en(core);
++
++	writel(0x1, st->npu + REG_PC_OPERATION_ENABLE);
++	writel(0x0, st->npu + REG_PC_OPERATION_ENABLE);
++
++	if (dump & 4)
++		schedule_delayed_work(&st->dwork, msecs_to_jiffies(dump_delay_ms));
++
++	return true;
++}
++
++void rkt_job_end(struct rocket_core *core, const char *why)
++{
++	struct rkt_state *st = core->rkt;
++
++	if (!st)
++		return;
++
++	cancel_delayed_work(&st->dwork);
++
++	if (dump & 1)
++		rkt_dump(st, why);
++}
+diff --git a/drivers/accel/rocket/rocket_rk356x_test.h b/drivers/accel/rocket/rocket_rk356x_test.h
+new file mode 100644
+index 000000000..c8df7a014
+--- /dev/null
++++ b/drivers/accel/rocket/rocket_rk356x_test.h
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright 2026 Jiaxing Hu <gahing@gahingwoo.com> */
++
++/*
++ * TEST ONLY, never part of a patch.
++ *
++ * Module parameters for the RK356x "weight-fetch wall": one parameter per
++ * lead, each defaulting to what RFC v4 does, so that one board session can
++ * flip one thing at a time and read the NPU counters after every job.
++ * The table of parameters and the vendor source each one mirrors is kept
++ * outside the tree, in ~/Desktop/rk3566-npu/KNOBS.md.
++ */
++
++#ifndef __ROCKET_RK356X_TEST_H__
++#define __ROCKET_RK356X_TEST_H__
++
++#include <linux/types.h>
++
++struct rocket_core;
++struct rocket_task;
++
++extern bool rkt_midgy_kick;
++
++int rkt_core_init(struct rocket_core *core);
++void rkt_core_init_late(struct rocket_core *core);
++void rkt_core_fini(struct rocket_core *core);
++void rkt_runtime_resume(struct rocket_core *core);
++
++/* Returns true when the parameters took the submit over completely. */
++bool rkt_hw_submit(struct rocket_core *core, struct rocket_task *task);
++
++/* For the default path: the parts of the submit the parameters change. */
++bool rkt_write_spointers(struct rocket_core *core);
++u32 rkt_data_amount(struct rocket_core *core, u32 regcmd_count);
++void rkt_before_op_en(struct rocket_core *core);
++void rkt_after_op_en(struct rocket_core *core);
++
++/* Called with the core awake: on completion (IRQ thread) and on timeout. */
++void rkt_job_end(struct rocket_core *core, const char *why);
++
++#endif

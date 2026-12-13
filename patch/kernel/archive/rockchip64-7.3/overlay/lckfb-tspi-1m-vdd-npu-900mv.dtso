@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * TEST ONLY: pin vdd_npu (RK809 DCDC_REG4) of the LCKFB TaishanPi 1M at
+ * 900 mV. The board dts leaves it at 500..1350 mV and always-on, so it runs
+ * at whatever the PMIC came up with; the vendor OPPs ask 850 mV up to
+ * 600 MHz and never more than 1000 mV. Only for a board whose vdd_npu
+ * reads outside 825..1000 mV. The regulator core applies a min == max
+ * constraint when the PMIC probes, so this changes a voltage at boot.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&vdd_npu {
+	regulator-min-microvolt = <900000>;
+	regulator-max-microvolt = <900000>;
+};

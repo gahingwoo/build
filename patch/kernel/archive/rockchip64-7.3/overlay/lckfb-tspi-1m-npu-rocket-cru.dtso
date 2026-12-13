@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * TEST ONLY: lckfb-tspi-1m-npu-rocket with the NPU "npu" clock taken from
+ * the CRU CLK_NPU at 200 MHz instead of the SCMI clock, so the firmware's
+ * NPU clock (and its PVTPLL) is never asked for anything. Use one of the
+ * two overlays, never both.
+ *
+ * Nodes as in RFC v4 7/9 and 8/9 (Midgy BALON), with these differences:
+ *  - the NPU "npu" clock is CLK_NPU at 200 MHz and nothing else is
+ *    assigned; aclk_npu and hclk_npu derive from clk_npu in the CRU;
+ *  - the IOMMU uses the v2 compatible of its hardware; the board has at
+ *    most 2 GiB, so every page table and page is below 4 GiB anyway;
+ *  - the power domain also lists PCLK_NPU_PRE, as the vendor rk356x.dtsi
+ *    does, and has no pm_qos (RFC v4: qos_npu faults on the power-off save);
+ *  - vdd_npu stays always-on: it is the domain supply only so that the
+ *    need_regulator domain finds one.
+ * assigned-clocks only take effect when rocket probes, and rocket is
+ * blacklisted on the board and loaded by hand, so this overlay changes no
+ * clock at boot. At boot it does power the NPU domain off (need_regulator).
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/rk3568-cru.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/rk3568-power.h>
+
+&power {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	pd_npu: power-domain@RK3568_PD_NPU {
+		reg = <RK3568_PD_NPU>;
+		clocks = <&cru ACLK_NPU_PRE>,
+			 <&cru HCLK_NPU_PRE>,
+			 <&cru PCLK_NPU_PRE>;
+		domain-supply = <&vdd_npu>;
+		#power-domain-cells = <0>;
+	};
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	rknn_core_0: npu@fde40000 {
+		compatible = "rockchip,rk3568-rknn-core";
+		reg = <0x0 0xfde40000 0x0 0x1000>,
+		      <0x0 0xfde41000 0x0 0x1000>,
+		      <0x0 0xfde43000 0x0 0x1000>;
+		reg-names = "pc", "cna", "core";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_NPU>, <&cru HCLK_NPU>,
+			 <&cru CLK_NPU>, <&cru PCLK_NPU_PRE>;
+		clock-names = "aclk", "hclk", "npu", "pclk";
+		assigned-clocks = <&cru CLK_NPU>;
+		assigned-clock-rates = <200000000>;
+		resets = <&cru SRST_A_NPU>, <&cru SRST_H_NPU>;
+		reset-names = "srst_a", "srst_h";
+		power-domains = <&power RK3568_PD_NPU>;
+		rockchip,pmu = <&pmu>;
+		iommus = <&rknn_mmu_0>;
+		npu-supply = <&vdd_npu>;
+		status = "okay";
+	};
+
+	rknn_mmu_0: iommu@fde4b000 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0x0 0xfde4b000 0x0 0x40>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "aclk", "iface";
+		clocks = <&cru ACLK_NPU>, <&cru HCLK_NPU>;
+		power-domains = <&power RK3568_PD_NPU>;
+		#iommu-cells = <0>;
+		status = "okay";
+	};
+};
