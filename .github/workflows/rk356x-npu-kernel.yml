@@ -1,0 +1,61 @@
+name: TSPI 1M RK356x NPU test kernel (fork only, test only)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  tspi-1m-kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel packages
+        run: |
+          ./compile.sh kernel BOARD=lckfb-taishanpi BRANCH=edge \
+            KERNELBRANCH='tag:v7.3.8' \
+            PREFER_DOCKER=no EXPERT=yes KERNEL_CONFIGURE=no
+
+      - name: Extract the test files and hash everything
+        run: |
+          set -e
+          ls -l output/debs/
+          out=rk356x-npu-out
+          mkdir -p "$out/x"
+          for d in output/debs/linux-image-*.deb output/debs/linux-dtb-*.deb; do
+            dpkg-deb -x "$d" "$out/x"
+          done
+          rel=$(ls "$out/x/lib/modules" 2>/dev/null || ls "$out/x/usr/lib/modules")
+          echo "kernel release: $rel"
+          test "$rel" = "7.3.8-edge-rockchip64"
+          ko=$(find "$out/x" -name rocket.ko -path "*/accel/rocket/*")
+          cp "$ko" "$out/rocket.ko"
+          dtbdir=$(find "$out/x/boot" -maxdepth 1 -type d -name 'dtb-*')
+          cp "$dtbdir/rockchip/rk3566-lckfb-tspi.dtb" "$out/"
+          for o in lckfb-tspi-1m-npu-rocket lckfb-tspi-1m-npu-rocket-cru lckfb-tspi-1m-vdd-npu-900mv; do
+            cp "$dtbdir/rockchip/overlay/$o.dtbo" "$out/"
+          done
+          modinfo "$out/rocket.ko" | grep -E '^(vermagic|depends|alias)' | tee "$out/rocket-modinfo.txt"
+          modinfo "$out/rocket.ko" | grep -q '^vermagic: *7.3.8-edge-rockchip64 '
+          rm -rf "$out/x"
+          cp output/debs/linux-image-*.deb output/debs/linux-dtb-*.deb "$out/"
+          cp output/debs/linux-headers-*.deb "$out/" 2>/dev/null || true
+          (cd "$out" && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tspi-1m-rk356x-npu-kernel
+          path: rk356x-npu-out/
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tspi-1m-build-logs
+          path: output/logs/
