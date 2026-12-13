@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * TEST ONLY: the RK3566 NPU for rocket on the LCKFB TaishanPi 1M, with
+ * the vendor's RK3568 NPU OPP table so that rocket's devfreq can raise
+ * the NPU clock above 400 MHz and set vdd_npu first.
+ *
+ * Same nodes as lckfb-tspi-1m-npu-rocket, plus operating-points-v2. The
+ * OPPs are the vendor rk3568.dtsi npu-opp-table (rockchip-linux/kernel
+ * develop-5.10) for RK3568/RK3566, each at its default (L0, highest)
+ * voltage, i.e. without the vendor's PVTM/leakage binning that would
+ * lower it: 200-600 MHz at 850 mV, 700 MHz 875 mV. The table stops at
+ * 700 MHz: 800 and 900 MHz (925/975 mV) passed MobileNetV1 on the board
+ * but were no faster than 700 (the model is memory bound there), and
+ * 1 GHz is disabled by the vendor.
+ * From 600 MHz up TF-A feeds the NPU from its PVTPLL ring, whose speed
+ * follows vdd_npu, which is why the voltage must be set per OPP.
+ * The boot rate stays 200 MHz (assigned-clocks), served from GPLL.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/rk3568-cru.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/rk3568-power.h>
+
+&power {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	pd_npu: power-domain@RK3568_PD_NPU {
+		reg = <RK3568_PD_NPU>;
+		clocks = <&cru ACLK_NPU_PRE>,
+			 <&cru HCLK_NPU_PRE>,
+			 <&cru PCLK_NPU_PRE>;
+		domain-supply = <&vdd_npu>;
+		#power-domain-cells = <0>;
+	};
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	rknn_core_0: npu@fde40000 {
+		compatible = "rockchip,rk3568-rknn-core";
+		reg = <0x0 0xfde40000 0x0 0x1000>,
+		      <0x0 0xfde41000 0x0 0x1000>,
+		      <0x0 0xfde43000 0x0 0x1000>;
+		reg-names = "pc", "cna", "core";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_NPU>, <&cru HCLK_NPU>,
+			 <&scmi_clk SCMI_CLK_NPU>, <&cru PCLK_NPU_PRE>;
+		clock-names = "aclk", "hclk", "npu", "pclk";
+		assigned-clocks = <&scmi_clk SCMI_CLK_NPU>;
+		assigned-clock-rates = <200000000>;
+		resets = <&cru SRST_A_NPU>, <&cru SRST_H_NPU>;
+		reset-names = "srst_a", "srst_h";
+		power-domains = <&power RK3568_PD_NPU>;
+		rockchip,pmu = <&pmu>;
+		iommus = <&rknn_mmu_0>;
+		npu-supply = <&vdd_npu>;
+		operating-points-v2 = <&npu_opp_table>;
+		status = "okay";
+	};
+
+	npu_opp_table: opp-table-npu {
+		compatible = "operating-points-v2";
+
+		opp-200000000 {
+			opp-hz = /bits/ 64 <200000000>;
+			opp-microvolt = <850000 850000 1000000>;
+		};
+		opp-300000000 {
+			opp-hz = /bits/ 64 <297000000>;
+			opp-microvolt = <850000 850000 1000000>;
+		};
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			opp-microvolt = <850000 850000 1000000>;
+		};
+		opp-600000000 {
+			opp-hz = /bits/ 64 <600000000>;
+			opp-microvolt = <850000 850000 1000000>;
+		};
+		opp-700000000 {
+			opp-hz = /bits/ 64 <700000000>;
+			opp-microvolt = <875000 875000 1000000>;
+		};
+	};
+
+	rknn_mmu_0: iommu@fde4b000 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0x0 0xfde4b000 0x0 0x40>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+		clock-names = "aclk", "iface";
+		clocks = <&cru ACLK_NPU>, <&cru HCLK_NPU>;
+		power-domains = <&power RK3568_PD_NPU>;
+		#iommu-cells = <0>;
+		status = "okay";
+	};
+};

@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiaxing Hu <gahing@gahingwoo.com>
+Date: Sun, 13 Dec 2026 19:59:08 +1300
+Subject: [PATCH] accel: rocket: Finish tasks in the hard interrupt handler
+
+Completing a task went through the IRQ thread: the hard handler masked
+the interrupt and woke the thread, which stopped the block, cleared the
+status and started the next task or chain, or signalled the job's
+fence. On RK3566 that wakeup is about 20 us between the chains of a
+job, against chains of 15 to 300 us.
+
+Do all of it in the hard handler. It is register writes, a fence signal
+and asynchronous runtime PM calls, so job_lock becomes a spinlock taken
+with interrupts off. devfreq can no longer hold job_lock across a rate
+change (that sleeps), so jobs are started under a new run_lock mutex,
+which devfreq holds while it waits for the in-flight job to finish and
+changes the rate.
+
+MobileNetV1 at 700 MHz on a TaishanPi 1M: 6.1 -> 5.9 ms best case;
+500 inferences, the op 0-9 and 0-22 prefixes (bit-identical) and 200
+inferences under simple_ondemand are correct with no timeout.
+---
+ drivers/accel/rocket/rocket_core.h    |  4 ++-
+ drivers/accel/rocket/rocket_devfreq.c | 21 +++++++++------
+ drivers/accel/rocket/rocket_job.c     | 39 +++++++++++++--------------
+ 3 files changed, 35 insertions(+), 29 deletions(-)
+
+diff --git a/drivers/accel/rocket/rocket_core.h b/drivers/accel/rocket/rocket_core.h
+index 522a859dd..cce533b45 100644
+--- a/drivers/accel/rocket/rocket_core.h
++++ b/drivers/accel/rocket/rocket_core.h
+@@ -65,7 +65,9 @@ struct rocket_core {
+ 	/* the VM whose IOMMU domain is attached, holding a reference on it */
+ 	struct rocket_vm *attached_vm;
+ 
+-	struct mutex job_lock;
++	spinlock_t job_lock;
++	/* Held while a job is started; devfreq holds it to keep jobs out. */
++	struct mutex run_lock;
+ 	struct rocket_job *in_flight_job;
+ 
+ 	spinlock_t fence_lock;
+diff --git a/drivers/accel/rocket/rocket_devfreq.c b/drivers/accel/rocket/rocket_devfreq.c
+index 173c616d5..833c4971e 100644
+--- a/drivers/accel/rocket/rocket_devfreq.c
++++ b/drivers/accel/rocket/rocket_devfreq.c
+@@ -88,12 +88,18 @@ static void rocket_devfreq_release_all(struct rocket_device *rdev)
+ 
+ /*
+  * Wait for every core to finish its job and keep new ones from starting,
+- * by returning with every core's job_lock held: rocket_job_run() sets
+- * in_flight_job under that lock. The firmware switches the NPU clock
++ * by returning with every core's run_lock held: rocket_job_run() starts
++ * a job only under that lock. The firmware switches the NPU clock
+  * between GPLL and the PVTPLL by moving muxes under a running NPU; on the
+  * RK3566 a change in the middle of a job left that job with wrong output
+  * and the next one timing out.
+  */
++static bool rocket_core_busy(struct rocket_core *core)
++{
++	guard(spinlock_irqsave)(&core->job_lock);
++	return core->in_flight_job;
++}
++
+ static int rocket_devfreq_quiesce(struct rocket_device *rdev)
+ {
+ 	unsigned long timeout = jiffies + msecs_to_jiffies(200);
+@@ -102,16 +108,15 @@ static int rocket_devfreq_quiesce(struct rocket_device *rdev)
+ 	for (i = 0; i < rdev->num_cores; i++) {
+ 		struct rocket_core *core = &rdev->cores[i];
+ 
+-		mutex_lock(&core->job_lock);
+-		while (core->in_flight_job) {
+-			mutex_unlock(&core->job_lock);
++		mutex_lock(&core->run_lock);
++		while (rocket_core_busy(core)) {
+ 			if (time_after(jiffies, timeout)) {
++				mutex_unlock(&core->run_lock);
+ 				while (i--)
+-					mutex_unlock(&rdev->cores[i].job_lock);
++					mutex_unlock(&rdev->cores[i].run_lock);
+ 				return -EBUSY;
+ 			}
+ 			usleep_range(50, 100);
+-			mutex_lock(&core->job_lock);
+ 		}
+ 	}
+ 
+@@ -123,7 +128,7 @@ static void rocket_devfreq_unquiesce(struct rocket_device *rdev)
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < rdev->num_cores; i++)
+-		mutex_unlock(&rdev->cores[i].job_lock);
++		mutex_unlock(&rdev->cores[i].run_lock);
+ }
+ 
+ /* Caller holds rdev->devfreq.lock. */
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index 2bb218374..671d84149 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -401,7 +401,8 @@ static struct dma_fence *rocket_job_run(struct drm_sched_job *sched_job)
+ 		core->attached_vm = job->vm;
+ 	}
+ 
+-	scoped_guard(mutex, &core->job_lock) {
++	scoped_guard(mutex, &core->run_lock) {
++		guard(spinlock_irqsave)(&core->job_lock);
+ 		core->in_flight_job = job;
+ 		rocket_job_hw_submit(core, job);
+ 	}
+@@ -439,7 +440,7 @@ static void rocket_job_handle_irq(struct rocket_core *core)
+ {
+ 	pm_runtime_mark_last_busy(core->dev);
+ 
+-	scoped_guard(mutex, &core->job_lock) {
++	scoped_guard(spinlock_irqsave, &core->job_lock) {
+ 		/*
+ 		 * Stopping the block belongs under the lock. hw_submit() writes
+ 		 * OPERATION_ENABLE too, and outside the lock this zero can land
+@@ -511,7 +512,7 @@ rocket_reset(struct rocket_core *core, struct drm_sched_job *bad)
+ 	 * pm_runtime_put_autosuspend() is asynchronous, so neither can re-enter
+ 	 * this driver's runtime PM callbacks while the lock is held.
+ 	 */
+-	scoped_guard(mutex, &core->job_lock) {
++	scoped_guard(spinlock_irqsave, &core->job_lock) {
+ 		if (pm_runtime_get_if_active(core->dev) > 0) {
+ 			rocket_pc_writel(core, INTERRUPT_MASK, 0x0);
+ 			rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
+@@ -532,7 +533,7 @@ rocket_reset(struct rocket_core *core, struct drm_sched_job *bad)
+ 	 * make sure the PM counters stay balanced by putting the reference the
+ 	 * job took, and request idle while doing it so the core can suspend.
+ 	 */
+-	scoped_guard(mutex, &core->job_lock) {
++	scoped_guard(spinlock_irqsave, &core->job_lock) {
+ 		if (core->in_flight_job)
+ 			pm_runtime_put_autosuspend(core->dev);
+ 
+@@ -595,15 +596,6 @@ static const struct drm_sched_backend_ops rocket_sched_ops = {
+ 	.free_job = rocket_job_free
+ };
+ 
+-static irqreturn_t rocket_job_irq_handler_thread(int irq, void *data)
+-{
+-	struct rocket_core *core = data;
+-
+-	rocket_job_handle_irq(core);
+-
+-	return IRQ_HANDLED;
+-}
+-
+ static irqreturn_t rocket_job_irq_handler(int irq, void *data)
+ {
+ 	struct rocket_core *core = data;
+@@ -618,7 +610,16 @@ static irqreturn_t rocket_job_irq_handler(int irq, void *data)
+ 
+ 	rocket_pc_writel(core, INTERRUPT_MASK, 0x0);
+ 
+-	return IRQ_WAKE_THREAD;
++	/*
++	 * Retire the task, or start the job's next chain, right here: going
++	 * through the IRQ thread costs a wakeup between the chains of a job
++	 * (about 20 us on RK3566, against chains of 15-300 us). Everything it
++	 * does is register writes, a fence signal and asynchronous runtime
++	 * PM calls, all fine in hard interrupt context.
++	 */
++	rocket_job_handle_irq(core);
++
++	return IRQ_HANDLED;
+ }
+ 
+ int rocket_job_init(struct rocket_core *core)
+@@ -635,17 +636,15 @@ int rocket_job_init(struct rocket_core *core)
+ 
+ 	INIT_WORK(&core->reset.work, rocket_reset_work);
+ 	spin_lock_init(&core->fence_lock);
+-	mutex_init(&core->job_lock);
++	spin_lock_init(&core->job_lock);
++	mutex_init(&core->run_lock);
+ 
+ 	core->irq = platform_get_irq(to_platform_device(core->dev), 0);
+ 	if (core->irq < 0)
+ 		return core->irq;
+ 
+-	ret = devm_request_threaded_irq(core->dev, core->irq,
+-					rocket_job_irq_handler,
+-					rocket_job_irq_handler_thread,
+-					IRQF_SHARED, dev_name(core->dev),
+-					core);
++	ret = devm_request_irq(core->dev, core->irq, rocket_job_irq_handler,
++			       IRQF_SHARED, dev_name(core->dev), core);
+ 	if (ret) {
+ 		dev_err(core->dev, "failed to request job irq");
+ 		return ret;

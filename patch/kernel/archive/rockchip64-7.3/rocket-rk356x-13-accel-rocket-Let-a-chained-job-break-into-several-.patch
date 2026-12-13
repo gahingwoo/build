@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiaxing Hu <gahing@gahingwoo.com>
+Date: Sun, 13 Dec 2026 19:46:47 +1300
+Subject: [PATCH] accel: rocket: Let a chained job break into several chains
+
+DRM_ROCKET_SUBMIT_CHAIN_TASKS hands all tasks of a job to the PC as one
+chain. Back to back, though, the next layer of a network starts while
+the previous layer's DPU is still writing the data it reads, so
+userspace had to submit one job per layer and pay a scheduler round
+trip (about 32 us on RK3566) between layers.
+
+Add a flags word to struct drm_rocket_task with
+DRM_ROCKET_TASK_CHAIN_BREAK: the task starts a new chain once the
+previous chain's interrupt has come, from the IRQ thread like the next
+task of an unchained job. The 8-byte struct of older userspace is still
+accepted; unknown task flags are refused.
+---
+ drivers/accel/rocket/rocket_job.c | 23 +++++++++++++++++------
+ drivers/accel/rocket/rocket_job.h |  2 ++
+ include/uapi/drm/rocket_accel.h   | 23 +++++++++++++++++++++++
+ 3 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index a98983420..2bb218374 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -90,7 +90,8 @@ rocket_copy_tasks(struct drm_device *dev,
+ {
+ 	int ret = 0;
+ 
+-	if (job->task_struct_size < sizeof(struct drm_rocket_task))
++	/* The 8-byte struct without flags is still accepted. */
++	if (job->task_struct_size < offsetofend(struct drm_rocket_task, regcmd_count))
+ 		return -EINVAL;
+ 
+ 	rjob->task_count = job->task_count;
+@@ -109,7 +110,7 @@ rocket_copy_tasks(struct drm_device *dev,
+ 
+ 		if (copy_from_user(&task,
+ 				   u64_to_user_ptr(job->tasks) + i * job->task_struct_size,
+-				   sizeof(task))) {
++				   min_t(u32, job->task_struct_size, sizeof(task)))) {
+ 			drm_dbg(dev, "Failed to copy incoming tasks\n");
+ 			ret = -EFAULT;
+ 			goto fail;
+@@ -121,8 +122,15 @@ rocket_copy_tasks(struct drm_device *dev,
+ 			goto fail;
+ 		}
+ 
++		if ((task.flags & ~DRM_ROCKET_TASK_CHAIN_BREAK) || task.reserved) {
++			drm_dbg(dev, "Unknown flags in drm_rocket_task.\n");
++			ret = -EINVAL;
++			goto fail;
++		}
++
+ 		rjob->tasks[i].regcmd = task.regcmd;
+ 		rjob->tasks[i].regcmd_count = task.regcmd_count;
++		rjob->tasks[i].chain_break = task.flags & DRM_ROCKET_TASK_CHAIN_BREAK;
+ 	}
+ 
+ 	return 0;
+@@ -151,10 +159,13 @@ static void rocket_job_hw_submit(struct rocket_core *core, struct rocket_job *jo
+ 	 * follows the links at the end of each task's stream and raises the
+ 	 * interrupt when its task counter reaches TASK_NUMBER.
+ 	 */
+-	if (job->chain_tasks)
+-		count = min_t(u32, job->task_count - job->next_task_idx,
+-			      PC_TASK_CON_TASK_NUMBER__MASK >>
+-			      PC_TASK_CON_TASK_NUMBER__SHIFT);
++	if (job->chain_tasks) {
++		u32 max = PC_TASK_CON_TASK_NUMBER__MASK >> PC_TASK_CON_TASK_NUMBER__SHIFT;
++
++		while (job->next_task_idx + count < job->task_count && count < max &&
++		       !job->tasks[job->next_task_idx + count].chain_break)
++			count++;
++	}
+ 	job->next_task_idx += count;
+ 
+ 	rocket_pc_writel(core, BASE_ADDRESS, 0x1);
+diff --git a/drivers/accel/rocket/rocket_job.h b/drivers/accel/rocket/rocket_job.h
+index 49d98160f..9aeff2964 100644
+--- a/drivers/accel/rocket/rocket_job.h
++++ b/drivers/accel/rocket/rocket_job.h
+@@ -13,6 +13,8 @@
+ struct rocket_task {
+ 	u64 regcmd;
+ 	u32 regcmd_count;
++	/* A chained job starts a new chain here (DRM_ROCKET_TASK_CHAIN_BREAK). */
++	bool chain_break;
+ };
+ 
+ struct rocket_job {
+diff --git a/include/uapi/drm/rocket_accel.h b/include/uapi/drm/rocket_accel.h
+index 96f055ddd..bec7fc5ff 100644
+--- a/include/uapi/drm/rocket_accel.h
++++ b/include/uapi/drm/rocket_accel.h
+@@ -106,8 +106,31 @@ struct drm_rocket_task {
+ 	 * buffer
+ 	 */
+ 	__u32 regcmd_count;
++
++	/**
++	 * @flags: Input: a mask of DRM_ROCKET_TASK_* flags, the other bits
++	 * must be zero. Read only when the job's task_struct_size covers it;
++	 * older userspace passes the 8-byte struct.
++	 */
++	__u32 flags;
++
++	/**
++	 * @reserved: Reserved, must be zero.
++	 */
++	__u32 reserved;
+ };
+ 
++/**
++ * DRM_ROCKET_TASK_CHAIN_BREAK - start a new chain at this task
++ *
++ * With DRM_ROCKET_SUBMIT_CHAIN_TASKS, the tasks of a job up to the next
++ * task carrying this flag run as one chain; this task then starts the
++ * next chain once the previous one has finished (its interrupt), for work
++ * that depends on everything before it, such as the next layer of a
++ * network. Ignored without DRM_ROCKET_SUBMIT_CHAIN_TASKS.
++ */
++#define DRM_ROCKET_TASK_CHAIN_BREAK	(1 << 0)
++
+ /**
+  * struct drm_rocket_job - A job to be run on the NPU
+  *
