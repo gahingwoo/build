@@ -1,0 +1,111 @@
+name: TSPI 3M RK3576 NPU v19 kernel (fork only, test only)
+
+on:
+  push:
+    branches: [rk3576-npu-v19-3m]
+  workflow_dispatch:
+
+jobs:
+  w1-check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: build
+
+      - name: Fetch v7.3.5
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev device-tree-compiler patch
+          git init -q linux
+          cd linux
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git tag v7.3.5
+          git checkout -q FETCH_HEAD
+          test "$(make -s kernelversion)" = "7.3.5"
+
+      - name: Apply the rockchip64-7.3 patches in Armbian order
+        run: |
+          cd linux
+          P=../build/patch/kernel/archive/rockchip64-7.3
+          for f in $(cd $P && LC_ALL=C ls *.patch); do
+            patch --batch -p1 -N -s < "$P/$f" || { echo "FAILED: $f"; exit 1; }
+          done
+          ! find . -name '*.rej' | grep .
+
+      - name: W=1 build of rocket, pmdomain, the Rockchip IOMMU and the RK3576 dtbs
+        run: |
+          cd linux
+          cp ../build/config/kernel/linux-rockchip64-edge.config .config
+          ./scripts/config -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES -d DEBUG_INFO -e DEBUG_INFO_NONE
+          make -s olddefconfig
+          grep -E '^CONFIG_DRM_ACCEL_ROCKET=m' .config
+          make -s -j$(nproc) modules_prepare
+          make -j$(nproc) W=1 drivers/accel/rocket/ drivers/pmdomain/rockchip/ \
+            drivers/iommu/rockchip-iommu.o 2>&1 | tee w1.log
+          make -j$(nproc) W=1 rockchip/rk3576-lckfb-tspi-3m.dtb rockchip/rk3576-rock-4d.dtb \
+            rockchip/rk3576-armsom-cm5-io.dtb 2>&1 | tee -a w1.log
+          if grep -E -i 'warning|error' w1.log | grep -E -i 'accel/rocket|pmdomain/rockchip|rockchip-iommu|npu|rknn|2770'; then
+            echo "W=1 warnings above"; exit 1
+          fi
+          grep -n DRM_IOCTL_ROCKET_GET_PARAM include/uapi/drm/rocket_accel.h
+
+  tspi-3m-kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel packages
+        run: |
+          ./compile.sh kernel BOARD=lckfb-taishanpi-3m BRANCH=edge \
+            KERNELBRANCH='tag:v7.3.5' \
+            PREFER_DOCKER=no EXPERT=yes KERNEL_CONFIGURE=no
+
+      - name: Extract, check and hash
+        run: |
+          set -e
+          ls -l output/debs/
+          out=rk3576-npu-v19-3m-out
+          mkdir -p "$out/x" "$out/h"
+          for d in output/debs/linux-image-*.deb output/debs/linux-dtb-*.deb; do
+            dpkg-deb -x "$d" "$out/x"
+          done
+          dpkg-deb -x output/debs/linux-headers-*.deb "$out/h"
+          rel=$(ls "$out/x/lib/modules" 2>/dev/null || ls "$out/x/usr/lib/modules")
+          echo "kernel release: $rel"
+          test "$rel" = "7.3.5-edge-rockchip64"
+          cp "$(find "$out/x" -name rocket.ko -path '*/accel/rocket/*')" "$out/rocket.ko"
+          modinfo "$out/rocket.ko" | grep -E '^(vermagic|depends|alias)' | tee "$out/rocket-modinfo.txt"
+          modinfo "$out/rocket.ko" | grep -q 'rockchip,rk3576-rknn-core'
+          modinfo "$out/rocket.ko" | grep -q "^vermagic: *$rel "
+          hdr=$(find "$out/h" -path '*include/uapi/drm/rocket_accel.h' | head -1)
+          test -n "$hdr"
+          grep -n 'DRM_IOCTL_ROCKET_GET_PARAM' "$hdr" | tee "$out/get-param.txt"
+          cp "$hdr" "$out/rocket_accel.h"
+          dtbdir=$(find "$out/x/boot" -maxdepth 1 -type d -name 'dtb-*')
+          cp "$dtbdir/rockchip/rk3576-lckfb-tspi-3m.dtb" "$out/"
+          ls "$dtbdir/rockchip/overlay/" | grep -E '^(lckfb-tspi-3m|rk3576)' | tee "$out/overlays.txt"
+          cp "$dtbdir"/rockchip/overlay/lckfb-tspi-3m-*.dtbo "$out/"
+          cp "$out/x/boot/config-$rel" "$out/config-$rel"
+          rm -rf "$out/x" "$out/h"
+          cp output/debs/linux-image-*.deb output/debs/linux-dtb-*.deb output/debs/linux-headers-*.deb "$out/"
+          (cd "$out" && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tspi-3m-rk3576-npu-v19-kernel
+          path: rk3576-npu-v19-3m-out/
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tspi-3m-build-logs
+          path: output/logs/
