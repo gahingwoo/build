@@ -1,6 +1,8 @@
 name: TSPI 1M RK356x NPU test kernel (fork only, test only)
 
 on:
+  push:
+    branches: [rk356x-npu]
   workflow_dispatch:
 
 jobs:
