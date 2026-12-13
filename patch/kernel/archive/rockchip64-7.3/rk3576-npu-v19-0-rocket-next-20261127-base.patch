@@ -1,0 +1,792 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiaxing Hu <gahing@gahingwoo.com>
+Date: Sun, 13 Dec 2026 21:00:00 +1300
+Subject: accel/rocket: bring the driver to its next-20261127 state
+
+RK3576 NPU v19 is written against next-20261127. Take drivers/accel/rocket
+and include/uapi/drm/rocket_accel.h from that tree (the rocket commits
+merged for 7.4, among them the v14-era fixes this branch carried in
+rk3576-npu-v14), so that v19 applies unchanged. The 7.4-only APIs it uses
+are replaced in rk3576-npu-v19-z-rocket-7.3-compat.
+
+Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
+---
+diff --git a/drivers/accel/rocket/rocket_core.c b/drivers/accel/rocket/rocket_core.c
+index b3b2fa9ba645..c1458423cb69 100644
+--- a/drivers/accel/rocket/rocket_core.c
++++ b/drivers/accel/rocket/rocket_core.c
+@@ -28,27 +28,28 @@ int rocket_core_init(struct rocket_core *core)
+ 	if (err)
+ 		return dev_err_probe(dev, err, "failed to get resets for core %d\n", core->index);
+ 
++	core->clks[ROCKET_CLK_ACLK].id = "aclk";
++	core->clks[ROCKET_CLK_HCLK].id = "hclk";
++	core->clks[ROCKET_CLK_NPU].id = "npu";
++	core->clks[ROCKET_CLK_PCLK].id = "pclk";
+ 	err = devm_clk_bulk_get(dev, ARRAY_SIZE(core->clks), core->clks);
+ 	if (err)
+ 		return dev_err_probe(dev, err, "failed to get clocks for core %d\n", core->index);
+ 
+ 	core->pc_iomem = devm_platform_ioremap_resource_byname(pdev, "pc");
+-	if (IS_ERR(core->pc_iomem)) {
+-		dev_err(dev, "couldn't find PC registers %ld\n", PTR_ERR(core->pc_iomem));
+-		return PTR_ERR(core->pc_iomem);
+-	}
++	if (IS_ERR(core->pc_iomem))
++		return dev_err_probe(dev, PTR_ERR(core->pc_iomem),
++				     "couldn't find PC registers\n");
+ 
+ 	core->cna_iomem = devm_platform_ioremap_resource_byname(pdev, "cna");
+-	if (IS_ERR(core->cna_iomem)) {
+-		dev_err(dev, "couldn't find CNA registers %ld\n", PTR_ERR(core->cna_iomem));
+-		return PTR_ERR(core->cna_iomem);
+-	}
++	if (IS_ERR(core->cna_iomem))
++		return dev_err_probe(dev, PTR_ERR(core->cna_iomem),
++				     "couldn't find CNA registers\n");
+ 
+ 	core->core_iomem = devm_platform_ioremap_resource_byname(pdev, "core");
+-	if (IS_ERR(core->core_iomem)) {
+-		dev_err(dev, "couldn't find CORE registers %ld\n", PTR_ERR(core->core_iomem));
+-		return PTR_ERR(core->core_iomem);
+-	}
++	if (IS_ERR(core->core_iomem))
++		return dev_err_probe(dev, PTR_ERR(core->core_iomem),
++				     "couldn't find CORE registers\n");
+ 
+ 	dma_set_max_seg_size(dev, UINT_MAX);
+ 
+diff --git a/drivers/accel/rocket/rocket_core.h b/drivers/accel/rocket/rocket_core.h
+index f6d7382854ca..0b7e82ae7ef2 100644
+--- a/drivers/accel/rocket/rocket_core.h
++++ b/drivers/accel/rocket/rocket_core.h
+@@ -27,16 +27,28 @@
+ #define rocket_core_writel(core, reg, value) \
+ 	writel(value, (core)->core_iomem + (REG_CORE_##reg) - REG_CORE_S_STATUS)
+ 
++enum rocket_clk {
++	ROCKET_CLK_ACLK,
++	ROCKET_CLK_HCLK,
++	ROCKET_CLK_NPU,
++	ROCKET_CLK_PCLK,
++	ROCKET_CLK_MAX,
++};
++
+ struct rocket_core {
+ 	struct device *dev;
+ 	struct rocket_device *rdev;
++	/*
++	 * Hardware number of the core: its position among the core nodes in
++	 * the devicetree.
++	 */
+ 	unsigned int index;
+ 
+ 	int irq;
+ 	void __iomem *pc_iomem;
+ 	void __iomem *cna_iomem;
+ 	void __iomem *core_iomem;
+-	struct clk_bulk_data clks[4];
++	struct clk_bulk_data clks[ROCKET_CLK_MAX];
+ 	struct reset_control_bulk_data resets[2];
+ 
+ 	struct iommu_group *iommu_group;
+diff --git a/drivers/accel/rocket/rocket_device.c b/drivers/accel/rocket/rocket_device.c
+index efd004194c1a..db137e2ec15e 100644
+--- a/drivers/accel/rocket/rocket_device.c
++++ b/drivers/accel/rocket/rocket_device.c
+@@ -33,7 +33,7 @@ struct rocket_device *rocket_device_init(struct platform_device *pdev,
+ 
+ 	rdev->max_cores = num_cores;
+ 
+-	rdev->cores = devm_kcalloc(dev, num_cores, sizeof(*rdev->cores), GFP_KERNEL);
++	rdev->cores = devm_kzalloc_objs(dev, *rdev->cores, num_cores);
+ 	if (!rdev->cores)
+ 		return ERR_PTR(-ENOMEM);
+ 
+diff --git a/drivers/accel/rocket/rocket_drv.c b/drivers/accel/rocket/rocket_drv.c
+index 5d7805c41dc3..e62a20edeca7 100644
+--- a/drivers/accel/rocket/rocket_drv.c
++++ b/drivers/accel/rocket/rocket_drv.c
+@@ -24,48 +24,57 @@
+  */
+ static struct platform_device *drm_dev;
+ static struct rocket_device *rdev;
++static void *rdev_group;
+ 
+ static void
+-rocket_iommu_domain_destroy(struct kref *kref)
++rocket_vm_destroy(struct kref *kref)
+ {
+-	struct rocket_iommu_domain *domain = container_of(kref, struct rocket_iommu_domain, kref);
++	struct rocket_vm *vm = container_of(kref, struct rocket_vm, kref);
+ 
+-	iommu_domain_free(domain->domain);
+-	domain->domain = NULL;
+-	kfree(domain);
++	drm_mm_takedown(&vm->mm);
++	mutex_destroy(&vm->lock);
++	iommu_domain_free(vm->domain);
++	vm->domain = NULL;
++	kfree(vm);
+ }
+ 
+-static struct rocket_iommu_domain*
+-rocket_iommu_domain_create(struct device *dev)
++static struct rocket_vm *
++rocket_vm_create(struct device *dev)
+ {
+-	struct rocket_iommu_domain *domain = kmalloc_obj(*domain);
++	struct rocket_vm *vm = kmalloc_obj(*vm);
++	u64 start, end;
+ 	void *err;
+ 
+-	if (!domain)
++	if (!vm)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	domain->domain = iommu_paging_domain_alloc(dev);
+-	if (IS_ERR(domain->domain)) {
+-		err = ERR_CAST(domain->domain);
+-		kfree(domain);
++	vm->domain = iommu_paging_domain_alloc(dev);
++	if (IS_ERR(vm->domain)) {
++		err = ERR_CAST(vm->domain);
++		kfree(vm);
+ 		return err;
+ 	}
+-	kref_init(&domain->kref);
+ 
+-	return domain;
++	start = vm->domain->geometry.aperture_start;
++	end = vm->domain->geometry.aperture_end;
++	drm_mm_init(&vm->mm, start, end - start + 1);
++	mutex_init(&vm->lock);
++	kref_init(&vm->kref);
++
++	return vm;
+ }
+ 
+-struct rocket_iommu_domain *
+-rocket_iommu_domain_get(struct rocket_file_priv *rocket_priv)
++struct rocket_vm *
++rocket_vm_get(struct rocket_file_priv *rocket_priv)
+ {
+-	kref_get(&rocket_priv->domain->kref);
+-	return rocket_priv->domain;
++	kref_get(&rocket_priv->vm->kref);
++	return rocket_priv->vm;
+ }
+ 
+ void
+-rocket_iommu_domain_put(struct rocket_iommu_domain *domain)
++rocket_vm_put(struct rocket_vm *vm)
+ {
+-	kref_put(&domain->kref, rocket_iommu_domain_destroy);
++	kref_put(&vm->kref, rocket_vm_destroy);
+ }
+ 
+ static int
+@@ -73,7 +82,6 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
+ {
+ 	struct rocket_device *rdev = to_rocket_device(dev);
+ 	struct rocket_file_priv *rocket_priv;
+-	u64 start, end;
+ 	int ret;
+ 
+ 	if (!try_module_get(THIS_MODULE))
+@@ -86,29 +94,22 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
+ 	}
+ 
+ 	rocket_priv->rdev = rdev;
+-	rocket_priv->domain = rocket_iommu_domain_create(rdev->cores[0].dev);
+-	if (IS_ERR(rocket_priv->domain)) {
+-		ret = PTR_ERR(rocket_priv->domain);
++	rocket_priv->vm = rocket_vm_create(rdev->cores[0].dev);
++	if (IS_ERR(rocket_priv->vm)) {
++		ret = PTR_ERR(rocket_priv->vm);
+ 		goto err_free;
+ 	}
+ 
+ 	file->driver_priv = rocket_priv;
+ 
+-	start = rocket_priv->domain->domain->geometry.aperture_start;
+-	end = rocket_priv->domain->domain->geometry.aperture_end;
+-	drm_mm_init(&rocket_priv->mm, start, end - start + 1);
+-	mutex_init(&rocket_priv->mm_lock);
+-
+ 	ret = rocket_job_open(rocket_priv);
+ 	if (ret)
+-		goto err_mm_takedown;
++		goto err_vm_put;
+ 
+ 	return 0;
+ 
+-err_mm_takedown:
+-	mutex_destroy(&rocket_priv->mm_lock);
+-	drm_mm_takedown(&rocket_priv->mm);
+-	rocket_iommu_domain_put(rocket_priv->domain);
++err_vm_put:
++	rocket_vm_put(rocket_priv->vm);
+ err_free:
+ 	kfree(rocket_priv);
+ err_put_mod:
+@@ -122,9 +123,7 @@ rocket_postclose(struct drm_device *dev, struct drm_file *file)
+ 	struct rocket_file_priv *rocket_priv = file->driver_priv;
+ 
+ 	rocket_job_close(rocket_priv);
+-	mutex_destroy(&rocket_priv->mm_lock);
+-	drm_mm_takedown(&rocket_priv->mm);
+-	rocket_iommu_domain_put(rocket_priv->domain);
++	rocket_vm_put(rocket_priv->vm);
+ 	kfree(rocket_priv);
+ 	module_put(THIS_MODULE);
+ }
+@@ -157,20 +156,45 @@ static const struct drm_driver rocket_drm_driver = {
+ 	.desc			= "rocket DRM",
+ };
+ 
++static int rocket_core_hw_index(struct device *dev)
++{
++	struct device_node *np;
++	int index = 0;
++
++	for_each_matching_node(np, dev->driver->of_match_table) {
++		if (np == dev->of_node) {
++			of_node_put(np);
++			return index;
++		}
++		index++;
++	}
++
++	return -ENODEV;
++}
++
+ static int rocket_probe(struct platform_device *pdev)
+ {
++	int index = rocket_core_hw_index(&pdev->dev);
+ 	int ret;
+ 
++	if (index < 0)
++		return index;
++
+ 	if (rdev == NULL) {
+ 		/* First core probing, initialize DRM device. */
++		rdev_group = devres_open_group(&drm_dev->dev, NULL, GFP_KERNEL);
++		if (!rdev_group)
++			return -ENOMEM;
+ 		rdev = rocket_device_init(drm_dev, &rocket_drm_driver);
+ 		if (IS_ERR(rdev)) {
+ 			int err = PTR_ERR(rdev);
+ 
+ 			dev_err(&pdev->dev, "failed to initialize rocket device\n");
+ 			rdev = NULL;
++			devres_release_group(&drm_dev->dev, rdev_group);
+ 			return err;
+ 		}
++		devres_close_group(&drm_dev->dev, rdev_group);
+ 	}
+ 
+ 	unsigned int core = rdev->num_cores;
+@@ -179,7 +203,7 @@ static int rocket_probe(struct platform_device *pdev)
+ 
+ 	rdev->cores[core].rdev = rdev;
+ 	rdev->cores[core].dev = &pdev->dev;
+-	rdev->cores[core].index = core;
++	rdev->cores[core].index = index;
+ 
+ 	rdev->num_cores++;
+ 
+@@ -190,6 +214,7 @@ static int rocket_probe(struct platform_device *pdev)
+ 		if (rdev->num_cores == 0) {
+ 			rocket_device_fini(rdev);
+ 			rdev = NULL;
++			devres_release_group(&drm_dev->dev, rdev_group);
+ 		}
+ 	}
+ 
+@@ -213,6 +238,7 @@ static void rocket_remove(struct platform_device *pdev)
+ 		/* Last core removed, deinitialize DRM device. */
+ 		rocket_device_fini(rdev);
+ 		rdev = NULL;
++		devres_release_group(&drm_dev->dev, rdev_group);
+ 	}
+ }
+ 
+diff --git a/drivers/accel/rocket/rocket_drv.h b/drivers/accel/rocket/rocket_drv.h
+index 2c673bb99ccc..7069ececffc4 100644
+--- a/drivers/accel/rocket/rocket_drv.h
++++ b/drivers/accel/rocket/rocket_drv.h
+@@ -11,22 +11,24 @@
+ 
+ extern const struct dev_pm_ops rocket_pm_ops;
+ 
+-struct rocket_iommu_domain {
++struct rocket_vm {
+ 	struct iommu_domain *domain;
++	struct drm_mm mm;
++	/* protects @mm */
++	struct mutex lock;
+ 	struct kref kref;
+ };
+ 
+ struct rocket_file_priv {
+ 	struct rocket_device *rdev;
+ 
+-	struct rocket_iommu_domain *domain;
+-	struct drm_mm mm;
+-	struct mutex mm_lock;
++	struct rocket_vm *vm;
+ 
++	struct drm_gpu_scheduler **scheds;
+ 	struct drm_sched_entity sched_entity;
+ };
+ 
+-struct rocket_iommu_domain *rocket_iommu_domain_get(struct rocket_file_priv *rocket_priv);
+-void rocket_iommu_domain_put(struct rocket_iommu_domain *domain);
++struct rocket_vm *rocket_vm_get(struct rocket_file_priv *rocket_priv);
++void rocket_vm_put(struct rocket_vm *vm);
+ 
+ #endif
+diff --git a/drivers/accel/rocket/rocket_gem.c b/drivers/accel/rocket/rocket_gem.c
+index a5fffa51ff35..8f802df3e0f1 100644
+--- a/drivers/accel/rocket/rocket_gem.c
++++ b/drivers/accel/rocket/rocket_gem.c
+@@ -3,7 +3,7 @@
+ 
+ #include <drm/drm_device.h>
+ #include <drm/drm_print.h>
+-#include <drm/drm_utils.h>
++#include <drm/drm_timeout.h>
+ #include <drm/rocket_accel.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/iommu.h>
+@@ -14,20 +14,20 @@
+ static void rocket_gem_bo_free(struct drm_gem_object *obj)
+ {
+ 	struct rocket_gem_object *bo = to_rocket_bo(obj);
+-	struct rocket_file_priv *rocket_priv = bo->driver_priv;
++	struct rocket_vm *vm = bo->vm;
+ 	size_t unmapped;
+ 
+ 	drm_WARN_ON(obj->dev, refcount_read(&bo->base.pages_use_count) > 1);
+ 
+-	unmapped = iommu_unmap(bo->domain->domain, bo->mm.start, bo->size);
++	unmapped = iommu_unmap(vm->domain, bo->mm.start, bo->size);
+ 	drm_WARN_ON(obj->dev, unmapped != bo->size);
+ 
+-	mutex_lock(&rocket_priv->mm_lock);
++	mutex_lock(&vm->lock);
+ 	drm_mm_remove_node(&bo->mm);
+-	mutex_unlock(&rocket_priv->mm_lock);
++	mutex_unlock(&vm->lock);
+ 
+-	rocket_iommu_domain_put(bo->domain);
+-	bo->domain = NULL;
++	rocket_vm_put(vm);
++	bo->vm = NULL;
+ 
+ 	drm_gem_shmem_free(&bo->base);
+ }
+@@ -64,6 +64,7 @@ int rocket_ioctl_create_bo(struct drm_device *dev, void *data, struct drm_file *
+ 	struct drm_gem_shmem_object *shmem_obj;
+ 	struct rocket_gem_object *rkt_obj;
+ 	struct drm_gem_object *gem_obj;
++	struct rocket_vm *vm;
+ 	struct sg_table *sgt;
+ 	int ret;
+ 
+@@ -74,8 +75,8 @@ int rocket_ioctl_create_bo(struct drm_device *dev, void *data, struct drm_file *
+ 	gem_obj = &shmem_obj->base;
+ 	rkt_obj = to_rocket_bo(gem_obj);
+ 
+-	rkt_obj->driver_priv = rocket_priv;
+-	rkt_obj->domain = rocket_iommu_domain_get(rocket_priv);
++	vm = rocket_vm_get(rocket_priv);
++	rkt_obj->vm = vm;
+ 	rkt_obj->size = args->size;
+ 	rkt_obj->offset = 0;
+ 
+@@ -85,15 +86,15 @@ int rocket_ioctl_create_bo(struct drm_device *dev, void *data, struct drm_file *
+ 		goto err;
+ 	}
+ 
+-	mutex_lock(&rocket_priv->mm_lock);
+-	ret = drm_mm_insert_node_generic(&rocket_priv->mm, &rkt_obj->mm,
++	mutex_lock(&vm->lock);
++	ret = drm_mm_insert_node_generic(&vm->mm, &rkt_obj->mm,
+ 					 rkt_obj->size, PAGE_SIZE,
+ 					 0, 0);
+-	mutex_unlock(&rocket_priv->mm_lock);
++	mutex_unlock(&vm->lock);
+ 	if (ret)
+ 		goto err;
+ 
+-	ret = iommu_map_sgtable(rocket_priv->domain->domain,
++	ret = iommu_map_sgtable(vm->domain,
+ 				rkt_obj->mm.start,
+ 				shmem_obj->sgt,
+ 				IOMMU_READ | IOMMU_WRITE);
+@@ -118,15 +119,17 @@ int rocket_ioctl_create_bo(struct drm_device *dev, void *data, struct drm_file *
+ 	return 0;
+ 
+ err_unmap:
+-	iommu_unmap(rocket_priv->domain->domain,
++	iommu_unmap(vm->domain,
+ 		    rkt_obj->mm.start, rkt_obj->size);
+ 
+ err_remove_node:
+-	mutex_lock(&rocket_priv->mm_lock);
++	mutex_lock(&vm->lock);
+ 	drm_mm_remove_node(&rkt_obj->mm);
+-	mutex_unlock(&rocket_priv->mm_lock);
++	mutex_unlock(&vm->lock);
+ 
+ err:
++	rocket_vm_put(rkt_obj->vm);
++	rkt_obj->vm = NULL;
+ 	drm_gem_shmem_object_free(gem_obj);
+ 
+ 	return ret;
+diff --git a/drivers/accel/rocket/rocket_gem.h b/drivers/accel/rocket/rocket_gem.h
+index 240430334509..e1fbbd8cf719 100644
+--- a/drivers/accel/rocket/rocket_gem.h
++++ b/drivers/accel/rocket/rocket_gem.h
+@@ -9,9 +9,7 @@
+ struct rocket_gem_object {
+ 	struct drm_gem_shmem_object base;
+ 
+-	struct rocket_file_priv *driver_priv;
+-
+-	struct rocket_iommu_domain *domain;
++	struct rocket_vm *vm;
+ 	struct drm_mm_node mm;
+ 	size_t size;
+ 	u32 offset;
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index 4bc4f9c8ee40..4a5c6a425254 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -7,6 +7,7 @@
+ #include <drm/drm_file.h>
+ #include <drm/drm_gem.h>
+ #include <drm/rocket_accel.h>
++#include <linux/align.h>
+ #include <linux/interrupt.h>
+ #include <linux/overflow.h>
+ #include <linux/iommu.h>
+@@ -21,6 +22,15 @@
+ 
+ #define JOB_TIMEOUT_MS 500
+ 
++/*
++ * The PC unit fetches two 64-bit register commands per pc_data_amount unit,
++ * and the field holds (regcmd_count + 1) / 2 - 1.
++ */
++#define ROCKET_MAX_REGCMDS	((PC_REGISTER_AMOUNTS_PC_DATA_AMOUNT__MASK + 1) * 2U)
++
++/* Bits 3:0 of PC_BASE_ADDRESS hold the mode selection bit and reserved bits */
++#define ROCKET_REGCMD_ALIGN	16
++
+ static struct rocket_job *
+ to_rocket_job(struct drm_sched_job *sched_job)
+ {
+@@ -51,7 +61,7 @@ static struct dma_fence *rocket_fence_create(struct rocket_core *core)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	dma_fence_init(fence, &rocket_fence_ops, &core->fence_lock,
+-		       core->fence_context, ++core->emit_seqno);
++		       core->fence_context, ++core->emit_seqno, 0);
+ 
+ 	return fence;
+ }
+@@ -78,7 +88,7 @@ rocket_copy_tasks(struct drm_device *dev,
+ 		return -ENOMEM;
+ 	}
+ 
+-	for (int i = 0; i < rjob->task_count; i++) {
++	for (unsigned int i = 0; i < rjob->task_count; i++) {
+ 		struct drm_rocket_task task = {0};
+ 
+ 		if (copy_from_user(&task,
+@@ -95,6 +105,20 @@ rocket_copy_tasks(struct drm_device *dev,
+ 			goto fail;
+ 		}
+ 
++		if (task.regcmd_count > ROCKET_MAX_REGCMDS) {
++			drm_dbg(dev, "regcmd_count field in drm_rocket_task should be <= %u.\n",
++				ROCKET_MAX_REGCMDS);
++			ret = -EINVAL;
++			goto fail;
++		}
++
++		if (!IS_ALIGNED(task.regcmd, ROCKET_REGCMD_ALIGN)) {
++			drm_dbg(dev, "regcmd field in drm_rocket_task should be aligned to %u bytes.\n",
++				ROCKET_REGCMD_ALIGN);
++			ret = -EINVAL;
++			goto fail;
++		}
++
+ 		rjob->tasks[i].regcmd = task.regcmd;
+ 		rjob->tasks[i].regcmd_count = task.regcmd_count;
+ 	}
+@@ -177,12 +201,13 @@ static int rocket_acquire_object_fences(struct drm_gem_object **bos,
+ 
+ static void rocket_attach_object_fences(struct drm_gem_object **bos,
+ 					int bo_count,
+-					struct dma_fence *fence)
++					struct dma_fence *fence,
++					enum dma_resv_usage usage)
+ {
+ 	int i;
+ 
+ 	for (i = 0; i < bo_count; i++)
+-		dma_resv_add_fence(bos[i]->resv, fence, DMA_RESV_USAGE_WRITE);
++		dma_resv_add_fence(bos[i]->resv, fence, usage);
+ }
+ 
+ static int rocket_job_push(struct rocket_job *job)
+@@ -190,7 +215,7 @@ static int rocket_job_push(struct rocket_job *job)
+ 	struct rocket_device *rdev = job->rdev;
+ 	struct drm_gem_object **bos;
+ 	struct ww_acquire_ctx acquire_ctx;
+-	u32 bo_count;
++	int bo_count;
+ 	int ret = 0;
+ 
+ 	if (check_add_overflow(job->in_bo_count, job->out_bo_count, &bo_count))
+@@ -206,25 +231,30 @@ static int rocket_job_push(struct rocket_job *job)
+ 	if (ret)
+ 		goto err;
+ 
++	ret = rocket_acquire_object_fences(job->in_bos, job->in_bo_count,
++					   &job->base, false);
++	if (ret)
++		goto err_unlock;
++
++	ret = rocket_acquire_object_fences(job->out_bos, job->out_bo_count,
++					   &job->base, true);
++	if (ret)
++		goto err_unlock;
++
+ 	scoped_guard(mutex, &rdev->sched_lock) {
+ 		drm_sched_job_arm(&job->base);
+ 
+ 		job->inference_done_fence = dma_fence_get(&job->base.s_fence->finished);
+ 
+-		ret = rocket_acquire_object_fences(job->in_bos, job->in_bo_count, &job->base, false);
+-		if (ret)
+-			goto err_unlock;
+-
+-		ret = rocket_acquire_object_fences(job->out_bos, job->out_bo_count, &job->base, true);
+-		if (ret)
+-			goto err_unlock;
+-
+ 		kref_get(&job->refcount); /* put by scheduler job completion */
+ 
+ 		drm_sched_entity_push_job(&job->base);
+ 	}
+ 
+-	rocket_attach_object_fences(job->out_bos, job->out_bo_count, job->inference_done_fence);
++	rocket_attach_object_fences(job->in_bos, job->in_bo_count,
++				    job->inference_done_fence, DMA_RESV_USAGE_READ);
++	rocket_attach_object_fences(job->out_bos, job->out_bo_count,
++				    job->inference_done_fence, DMA_RESV_USAGE_WRITE);
+ 
+ err_unlock:
+ 	drm_gem_unlock_reservations(bos, bo_count, &acquire_ctx);
+@@ -240,7 +270,7 @@ static void rocket_job_cleanup(struct kref *ref)
+ 						refcount);
+ 	unsigned int i;
+ 
+-	rocket_iommu_domain_put(job->domain);
++	rocket_vm_put(job->vm);
+ 
+ 	dma_fence_put(job->done_fence);
+ 	dma_fence_put(job->inference_done_fence);
+@@ -321,7 +351,7 @@ static struct dma_fence *rocket_job_run(struct drm_sched_job *sched_job)
+ 	if (ret < 0)
+ 		goto err_put_fences;
+ 
+-	ret = iommu_attach_group(job->domain->domain, core->iommu_group);
++	ret = iommu_attach_group(job->vm->domain, core->iommu_group);
+ 	if (ret < 0)
+ 		goto err_put_pm;
+ 
+@@ -345,39 +375,56 @@ static void rocket_job_handle_irq(struct rocket_core *core)
+ {
+ 	pm_runtime_mark_last_busy(core->dev);
+ 
+-	rocket_pc_writel(core, OPERATION_ENABLE, 0x0);
+-	rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
++	scoped_guard(mutex, &core->job_lock) {
++		/*
++		 * Stopping the block belongs under the lock. hw_submit() writes
++		 * OPERATION_ENABLE too, and outside the lock this zero can land
++		 * after that one and stop a task that has only just started.
++		 */
++		rocket_pc_writel(core, OPERATION_ENABLE, 0x0);
++		rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
+ 
+-	scoped_guard(mutex, &core->job_lock)
+ 		if (core->in_flight_job) {
+ 			if (core->in_flight_job->next_task_idx < core->in_flight_job->task_count) {
+ 				rocket_job_hw_submit(core, core->in_flight_job);
+ 				return;
+ 			}
+ 
+-			iommu_detach_group(NULL, iommu_group_get(core->dev));
++			iommu_detach_group(NULL, core->iommu_group);
+ 			dma_fence_signal(core->in_flight_job->done_fence);
+ 			pm_runtime_put_autosuspend(core->dev);
+ 			core->in_flight_job = NULL;
+ 		}
++	}
+ }
+ 
+ static void
+ rocket_reset(struct rocket_core *core, struct drm_sched_job *bad)
+ {
++	bool put_job_ref;
++
+ 	if (!atomic_read(&core->reset.pending))
+ 		return;
+ 
+ 	drm_sched_stop(&core->sched, bad);
+ 
++	scoped_guard(mutex, &core->job_lock) {
++		if (pm_runtime_get_if_active(core->dev) > 0) {
++			rocket_pc_writel(core, INTERRUPT_MASK, 0x0);
++			rocket_pc_writel(core, INTERRUPT_CLEAR, 0x1ffff);
++			pm_runtime_put_autosuspend(core->dev);
++		}
++	}
++
++	synchronize_irq(core->irq);
++
+ 	/*
+ 	 * Remaining interrupts have been handled, but we might still have
+ 	 * stuck jobs. Let's make sure the PM counters stay balanced by
+-	 * manually calling pm_runtime_put_noidle().
++	 * dropping the job's reference once the core has been reset.
+ 	 */
+ 	scoped_guard(mutex, &core->job_lock) {
+-		if (core->in_flight_job)
+-			pm_runtime_put_noidle(core->dev);
++		put_job_ref = core->in_flight_job;
+ 
+ 		iommu_detach_group(NULL, core->iommu_group);
+ 
+@@ -387,6 +434,9 @@ rocket_reset(struct rocket_core *core, struct drm_sched_job *bad)
+ 	/* Proceed with reset now. */
+ 	rocket_core_reset(core);
+ 
++	if (put_job_ref)
++		pm_runtime_put_autosuspend(core->dev);
++
+ 	/* NPU has been reset, we can clear the reset pending bit. */
+ 	atomic_set(&core->reset.pending, 0);
+ 
+@@ -473,10 +523,8 @@ int rocket_job_init(struct rocket_core *core)
+ 					rocket_job_irq_handler_thread,
+ 					IRQF_SHARED, dev_name(core->dev),
+ 					core);
+-	if (ret) {
+-		dev_err(core->dev, "failed to request job irq");
++	if (ret)
+ 		return ret;
+-	}
+ 
+ 	core->reset.wq = alloc_ordered_workqueue("rocket-reset-%d", 0, core->index);
+ 	if (!core->reset.wq)
+@@ -494,8 +542,6 @@ int rocket_job_init(struct rocket_core *core)
+ 	return 0;
+ 
+ err_sched:
+-	drm_sched_fini(&core->sched);
+-
+ 	destroy_workqueue(core->reset.wq);
+ 	return ret;
+ }
+@@ -516,6 +562,9 @@ int rocket_job_open(struct rocket_file_priv *rocket_priv)
+ 	unsigned int core;
+ 	int ret;
+ 
++	if (!scheds)
++		return -ENOMEM;
++
+ 	for (core = 0; core < rdev->num_cores; core++)
+ 		scheds[core] = &rdev->cores[core].sched;
+ 
+@@ -523,18 +572,20 @@ int rocket_job_open(struct rocket_file_priv *rocket_priv)
+ 				    DRM_SCHED_PRIORITY_NORMAL,
+ 				    scheds,
+ 				    rdev->num_cores, NULL);
+-	if (WARN_ON(ret))
+-		return ret;
++	if (ret)
++		kfree(scheds);
++	else
++		rocket_priv->scheds = scheds;
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ void rocket_job_close(struct rocket_file_priv *rocket_priv)
+ {
+ 	struct drm_sched_entity *entity = &rocket_priv->sched_entity;
+ 
+-	kfree(entity->sched_list);
+ 	drm_sched_entity_destroy(entity);
++	kfree(rocket_priv->scheds);
+ }
+ 
+ int rocket_job_is_idle(struct rocket_core *core)
+@@ -557,6 +608,11 @@ static int rocket_ioctl_submit_job(struct drm_device *dev, struct drm_file *file
+ 	if (job->task_count == 0)
+ 		return -EINVAL;
+ 
++	/* GEM lookup takes a signed object count. */
++	if (job->in_bo_handle_count > INT_MAX ||
++	    job->out_bo_handle_count > INT_MAX)
++		return -EINVAL;
++
+ 	rjob = kzalloc_obj(*rjob);
+ 	if (!rjob)
+ 		return -ENOMEM;
+@@ -564,7 +620,7 @@ static int rocket_ioctl_submit_job(struct drm_device *dev, struct drm_file *file
+ 	kref_init(&rjob->refcount);
+ 
+ 	rjob->rdev = rdev;
+-	rjob->domain = rocket_iommu_domain_get(file_priv);
++	rjob->vm = rocket_vm_get(file_priv);
+ 
+ 	ret = drm_sched_job_init(&rjob->base,
+ 				 &file_priv->sched_entity,
+@@ -640,8 +696,11 @@ int rocket_ioctl_submit(struct drm_device *dev, void *data, struct drm_file *fil
+ 	}
+ 
+ 
+-	for (i = 0; i < args->job_count; i++)
+-		rocket_ioctl_submit_job(dev, file, &jobs[i]);
++	for (i = 0; i < args->job_count; i++) {
++		ret = rocket_ioctl_submit_job(dev, file, &jobs[i]);
++		if (ret)
++			goto exit;
++	}
+ 
+ exit:
+ 	kvfree(jobs);
+diff --git a/drivers/accel/rocket/rocket_job.h b/drivers/accel/rocket/rocket_job.h
+index 4ae00feec3b9..9373c3d0273b 100644
+--- a/drivers/accel/rocket/rocket_job.h
++++ b/drivers/accel/rocket/rocket_job.h
+@@ -36,7 +36,7 @@ struct rocket_job {
+ 	/* Fence to be signaled by IRQ handler when the job is complete. */
+ 	struct dma_fence *done_fence;
+ 
+-	struct rocket_iommu_domain *domain;
++	struct rocket_vm *vm;
+ 
+ 	struct kref refcount;
+ };

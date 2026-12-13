@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiaxing Hu <gahing@gahingwoo.com>
+Date: Sun, 13 Dec 2026 21:28:21 +1300
+Subject: [PATCH] accel/rocket: build the next-20261127 driver on 7.3
+
+devm_kzalloc_objs(), the flags argument of dma_fence_init() and
+<drm/drm_timeout.h> are 7.4. Use devm_kcalloc(), the five-argument
+dma_fence_init() and <drm/drm_utils.h> instead. No change in behaviour.
+---
+ drivers/accel/rocket/rocket_device.c | 2 +-
+ drivers/accel/rocket/rocket_gem.c    | 2 +-
+ drivers/accel/rocket/rocket_job.c    | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/accel/rocket/rocket_device.c b/drivers/accel/rocket/rocket_device.c
+index 3243cb5093ff..ac8be2a954cd 100644
+--- a/drivers/accel/rocket/rocket_device.c
++++ b/drivers/accel/rocket/rocket_device.c
+@@ -28,7 +28,7 @@ struct rocket_device *rocket_device_init(struct platform_device *pdev,
+ 
+ 	rdev->max_cores = num_cores;
+ 
+-	rdev->cores = devm_kzalloc_objs(dev, *rdev->cores, num_cores);
++	rdev->cores = devm_kcalloc(dev, num_cores, sizeof(*rdev->cores), GFP_KERNEL);
+ 	if (!rdev->cores)
+ 		return ERR_PTR(-ENOMEM);
+ 
+diff --git a/drivers/accel/rocket/rocket_gem.c b/drivers/accel/rocket/rocket_gem.c
+index 8f802df3e0f1..ec099326d191 100644
+--- a/drivers/accel/rocket/rocket_gem.c
++++ b/drivers/accel/rocket/rocket_gem.c
+@@ -3,7 +3,7 @@
+ 
+ #include <drm/drm_device.h>
+ #include <drm/drm_print.h>
+-#include <drm/drm_timeout.h>
++#include <drm/drm_utils.h>
+ #include <drm/rocket_accel.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/iommu.h>
+diff --git a/drivers/accel/rocket/rocket_job.c b/drivers/accel/rocket/rocket_job.c
+index f6cb7685731a..9c886355db64 100644
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -61,7 +61,7 @@ static struct dma_fence *rocket_fence_create(struct rocket_core *core)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	dma_fence_init(fence, &rocket_fence_ops, &core->fence_lock,
+-		       core->fence_context, ++core->emit_seqno, 0);
++		       core->fence_context, ++core->emit_seqno);
+ 
+ 	return fence;
+ }
