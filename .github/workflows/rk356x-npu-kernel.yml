@@ -2,7 +2,7 @@ name: TSPI 1M RK356x NPU test kernel (fork only, test only)
 
 on:
   push:
-    branches: [rk356x-npu]
+    branches: [rk356x-npu-1m]
   workflow_dispatch:
 
 jobs:
@@ -40,9 +40,13 @@ jobs:
           cp "$ko" "$out/rocket.ko"
           dtbdir=$(find "$out/x/boot" -maxdepth 1 -type d -name 'dtb-*')
           cp "$dtbdir/rockchip/rk3566-lckfb-tspi.dtb" "$out/"
-          for o in lckfb-tspi-1m-npu-rocket lckfb-tspi-1m-npu-rocket-cru lckfb-tspi-1m-vdd-npu-900mv; do
+          for o in lckfb-tspi-1m-npu-rocket lckfb-tspi-1m-npu-rocket-cru lckfb-tspi-1m-vdd-npu-900mv \
+                   lckfb-tspi-1m-dsi-c42388916 lckfb-tspi-1m-exp39-4g-hub; do
             cp "$dtbdir/rockchip/overlay/$o.dtbo" "$out/"
           done
+          cp "$out/x/boot/config-$rel" "$out/config-$rel"
+          grep -q "^CONFIG_BACKLIGHT_GP7101=y" "$out/config-$rel"
+          modinfo "$out/rocket.ko" | grep -q "rockchip,rk3568-rknn-core"
           modinfo "$out/rocket.ko" | grep -E '^(vermagic|depends|alias)' | tee "$out/rocket-modinfo.txt"
           modinfo "$out/rocket.ko" | grep -q '^vermagic: *7.3.8-edge-rockchip64 '
           rm -rf "$out/x"
