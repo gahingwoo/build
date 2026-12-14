@@ -27,8 +27,8 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/gahingwoo/kiln.git kiln
           cd kiln
-          sh driver/fetch-vendor-driver.sh
-          sh driver/apply-mainline-shims.sh
+          bash driver/fetch-vendor-driver.sh
+          bash driver/apply-mainline-shims.sh
           make KDIR=$H -j4
           modinfo rknpu.ko | grep -E "vermagic|version"
           sha256sum rknpu.ko
