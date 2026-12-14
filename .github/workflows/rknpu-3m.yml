@@ -19,7 +19,7 @@ jobs:
           dpkg-deb -x k/linux-headers-*.deb hdr
           H=$(ls -d $PWD/hdr/usr/src/linux-headers-*)
           echo "H=$H" >> $GITHUB_ENV
-          sudo apt-get update -qq && sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev
+          (sudo apt-get update -qq && sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev) || true
           make -C $H -j4 scripts || true
           make -C $H -j4 M=scripts/mod || true
           ls $H/scripts/basic/fixdep $H/scripts/mod/modpost
