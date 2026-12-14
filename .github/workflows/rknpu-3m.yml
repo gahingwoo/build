@@ -1,0 +1,38 @@
+name: rknpu module for the TaishanPi 3M kernel
+on:
+  push:
+    branches: ['ci/rknpu-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: headers of the 3M's kernel (run 49088143605)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49088143605 -R ${{ github.repository }} -n tspi-3m-rk3576-npu-v19-kernel -D k
+          ls k
+          dpkg-deb -x k/linux-headers-*.deb hdr
+          H=$(ls -d $PWD/hdr/usr/src/linux-headers-*)
+          echo "H=$H" >> $GITHUB_ENV
+          sudo apt-get update -qq && sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev
+          make -C $H -j4 scripts || true
+          make -C $H -j4 M=scripts/mod || true
+          ls $H/scripts/basic/fixdep $H/scripts/mod/modpost
+      - name: kiln rknpu (vendor rknpu driver with mainline shims)
+        run: |
+          git clone --depth 1 https://github.com/gahingwoo/kiln.git kiln
+          cd kiln
+          sh driver/fetch-vendor-driver.sh
+          sh driver/apply-mainline-shims.sh
+          make KDIR=$H -j4
+          modinfo rknpu.ko | grep -E "vermagic|version"
+          sha256sum rknpu.ko
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rknpu-3m
+          path: kiln/rknpu.ko
