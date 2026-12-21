@@ -1,0 +1,34 @@
+name: pmdomain QoS v2 check (fork only)
+
+on:
+  push:
+    branches: [qos-v2-check]
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison libssl-dev libelf-dev bc
+      - name: W=1 before and after, checkpatch
+        run: |
+          set -e
+          git clone -q --depth 1 --branch next-20261218 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git linux
+          cd linux
+          git config user.name ci; git config user.email ci@example.invalid
+          make -s defconfig
+          make -s -j$(nproc) modules_prepare
+          make -s W=1 drivers/pmdomain/rockchip/ 2> ../before.txt
+          echo "before: $(grep -c warning ../before.txt || true) warnings"
+          git am -q ../qos/*.patch
+          make -s W=1 drivers/pmdomain/rockchip/ 2> ../after.txt
+          echo "after: $(grep -c warning ../after.txt || true) warnings"
+          cat ../after.txt
+          test -f drivers/pmdomain/rockchip/pm-domains.o
+          ./scripts/checkpatch.pl --strict ../qos/*.patch
+          [ "$(grep -c warning ../after.txt || true)" = 0 ]
