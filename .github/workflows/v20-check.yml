@@ -50,10 +50,35 @@ jobs:
 
       - name: dt_binding_check and CHECK_DTBS
         run: |
+          set -o pipefail
           cd linux
-          make -s dt_binding_check \
-            DT_SCHEMA_FILES="npu/rockchip,rk3588-rknn-core.yaml:iommu/rockchip,iommu.yaml" 2>&1 | tee dtb-binding.txt
-          make -s CHECK_DTBS=y rockchip/rk3576-rock-4d.dtb 2>&1 | tee dtbs.txt
-          if grep -i -E 'npu@|iommu@27|rknn' dtbs.txt; then echo "NPU dtbs_check findings"; exit 1; fi
-          if grep -i -E 'error|warning' dtb-binding.txt; then exit 1; fi
+          F="npu/rockchip,rk3588-rknn-core.yaml:iommu/rockchip,iommu.yaml"
+          make dt_binding_check DT_SCHEMA_FILES="$F" 2>&1 | tee ../binding.txt
+          grep -q 'CHKDT.*rockchip,rk3588-rknn-core.yaml' ../binding.txt
+          grep -q 'CHKDT.*rockchip,iommu.yaml' ../binding.txt
+          grep -q 'rockchip,rk3588-rknn-core.example.dtb' ../binding.txt
+          if grep -E -i ' (error|warning)' ../binding.txt; then exit 1; fi
+          make CHECK_DTBS=y rockchip/rk3576-rock-4d.dtb 2>&1 | tee ../dtbs.txt
+          grep -q 'rk3576-rock-4d.dtb' ../dtbs.txt
+          if grep -E -i 'npu@|iommu@27|rknn' ../dtbs.txt; then echo "NPU dtbs_check findings"; exit 1; fi
           echo "bindings and dtbs clean for the NPU"
+
+      - name: control, the binding check must catch a bad example
+        run: |
+          cd linux
+          y=Documentation/devicetree/bindings/npu/rockchip,rk3588-rknn-core.yaml
+          cp $y /tmp/orig.yaml
+          python3 - "$y" <<'PY'
+          import sys,re
+          p=sys.argv[1]; t=open(p).read()
+          t=re.sub(r'(\n(\s+)compatible = "rockchip,rk3576-rknn-core";)', r'\1\n\2bogus-property-for-ci = <1>;', t, count=1)
+          assert 'bogus-property-for-ci' in t
+          open(p,'w').write(t)
+          PY
+          if make dt_binding_check DT_SCHEMA_FILES="npu/rockchip,rk3588-rknn-core.yaml" > ../control.txt 2>&1 \
+             && ! grep -q 'bogus-property-for-ci' ../control.txt; then
+            echo "CONTROL FAILED: the bad example passed"; cat ../control.txt; exit 1
+          fi
+          grep -m3 'bogus-property-for-ci' ../control.txt
+          cp /tmp/orig.yaml $y
+          echo "control caught the bad example"
