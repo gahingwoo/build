@@ -1,8 +1,8 @@
-name: rocket v20 checks (fork only)
+name: rocket v19 checks (fork only)
 
 on:
   push:
-    branches: [rocket-v20-check]
+    branches: [rocket-v19-check]
   workflow_dispatch:
 
 jobs:
