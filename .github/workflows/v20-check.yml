@@ -52,7 +52,7 @@ jobs:
         run: |
           cd linux
           make -s dt_binding_check \
-            DT_SCHEMA_FILES="npu/rockchip,rk3588-rknn-core.yaml iommu/rockchip,iommu.yaml" 2>&1 | tee dtb-binding.txt
+            DT_SCHEMA_FILES="npu/rockchip,rk3588-rknn-core.yaml:iommu/rockchip,iommu.yaml" 2>&1 | tee dtb-binding.txt
           make -s CHECK_DTBS=y rockchip/rk3576-rock-4d.dtb 2>&1 | tee dtbs.txt
           if grep -i -E 'npu@|iommu@27|rknn' dtbs.txt; then echo "NPU dtbs_check findings"; exit 1; fi
           if grep -i -E 'error|warning' dtb-binding.txt; then exit 1; fi
