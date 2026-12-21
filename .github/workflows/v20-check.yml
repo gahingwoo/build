@@ -54,9 +54,8 @@ jobs:
           cd linux
           F="npu/rockchip,rk3588-rknn-core.yaml:iommu/rockchip,iommu.yaml"
           make dt_binding_check DT_SCHEMA_FILES="$F" 2>&1 | tee ../binding.txt
-          grep -q 'CHKDT.*rockchip,rk3588-rknn-core.yaml' ../binding.txt
-          grep -q 'CHKDT.*rockchip,iommu.yaml' ../binding.txt
-          grep -q 'rockchip,rk3588-rknn-core.example.dtb' ../binding.txt
+          grep -q 'DTC \[C\].*rockchip,rk3588-rknn-core.example.dtb' ../binding.txt
+          grep -q 'DTC \[C\].*rockchip,iommu.example.dtb' ../binding.txt
           if grep -E -i ' (error|warning)' ../binding.txt; then exit 1; fi
           make CHECK_DTBS=y rockchip/rk3576-rock-4d.dtb 2>&1 | tee ../dtbs.txt
           grep -q 'rk3576-rock-4d.dtb' ../dtbs.txt
