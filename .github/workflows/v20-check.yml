@@ -70,7 +70,7 @@ jobs:
           python3 - "$y" <<'PY'
           import sys,re
           p=sys.argv[1]; t=open(p).read()
-          t=re.sub(r'(\n(\s+)compatible = "rockchip,rk3576-rknn-core";)', r'\1\n\2bogus-property-for-ci = <1>;', t, count=1)
+          t=re.sub(r'(\n(\s+)compatible = "rockchip,[a-z0-9-]+";)', r'\1\n\2bogus-property-for-ci = <1>;', t, count=1)
           assert 'bogus-property-for-ci' in t
           open(p,'w').write(t)
           PY
