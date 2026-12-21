@@ -1,0 +1,59 @@
+name: rocket v20 checks (fork only)
+
+on:
+  push:
+    branches: [rocket-v20-check]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison \
+            libssl-dev libelf-dev bc python3-pip yamllint device-tree-compiler
+          pip3 install --break-system-packages -q dtschema
+
+      - name: linux-next at next-20261218
+        run: |
+          git clone -q --depth 1 --branch next-20261218 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git linux
+          cd linux
+          git config user.name ci; git config user.email ci@example.invalid
+          make -s defconfig
+          ./scripts/config -e DRM_ACCEL -m DRM_ACCEL_ROCKET
+          make -s olddefconfig
+          make -s -j$(nproc) modules_prepare
+          make -s -j$(nproc) W=1 drivers/accel/rocket/ 2> ../base.warn || true
+          echo "warnings on the base: $(grep -c 'warning:' ../base.warn || true)"
+
+      - name: every patch builds with W=1, no new warnings
+        run: |
+          set -e
+          cd linux
+          fail=0
+          for p in ../patches/*.patch; do
+            git am -q "$p"
+            make -s -j$(nproc) W=1 drivers/accel/rocket/ 2> w.txt || { echo "BUILD FAIL $p"; cat w.txt; fail=1; }
+            make -s W=1 rockchip/rk3576-rock-4d.dtb 2>> w.txt || { echo "DTB FAIL $p"; cat w.txt; fail=1; }
+            n=$(grep -c 'warning' w.txt || true)
+            echo "$(basename $p): warnings=$n"
+            [ "$n" = 0 ] || { cat w.txt; fail=1; }
+            ./scripts/checkpatch.pl --strict --terse "$p" | tail -1 || true
+          done
+          exit $fail
+
+      - name: dt_binding_check and CHECK_DTBS
+        run: |
+          cd linux
+          make -s dt_binding_check \
+            DT_SCHEMA_FILES="npu/rockchip,rk3588-rknn-core.yaml iommu/rockchip,iommu.yaml" 2>&1 | tee dtb-binding.txt
+          make -s CHECK_DTBS=y rockchip/rk3576-rock-4d.dtb 2>&1 | tee dtbs.txt
+          if grep -i -E 'npu@|iommu@27|rknn' dtbs.txt; then echo "NPU dtbs_check findings"; exit 1; fi
+          if grep -i -E 'error|warning' dtb-binding.txt; then exit 1; fi
+          echo "bindings and dtbs clean for the NPU"
