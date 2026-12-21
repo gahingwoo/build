@@ -68,13 +68,25 @@ jobs:
           dpkg-deb -x out/linux-image-*.deb x
           ko=$(find x -name rocket.ko)
           /sbin/modinfo "$ko" | grep -q 'rockchip,rk3576-rknn-core'
-          for n in /npu@27700000 /npu@27708000 /iommu@27702000 /iommu@2770a000; do
-            echo "$n $(fdtget out/rk3576-lckfb-tspi-3m.dtb $n status)"
-            [ "$(fdtget out/rk3576-lckfb-tspi-3m.dtb $n status)" = okay ]
-          done
           (cd out && sha256sum * | tee SHA256SUMS)
+          d=out/rk3576-lckfb-tspi-3m.dtb
+          n=0
+          for p in $(dtc -q -I dtb -O dts "$d" | python3 -c '
+          import sys,re
+          path=[]
+          for l in sys.stdin:
+              m=re.match(r"\s*(?:[\w-]+:\s*)?([\w,@.-]+) \{",l)
+              if m: path.append(m.group(1)); continue
+              if re.match(r"\s*\};",l) and path: path.pop()
+              if path and re.match(r"(npu|iommu)@277",path[-1]) and len(path)>1 and "status" not in l: pass
+              if path and re.match(r"(npu|iommu)@277",path[-1]) and re.match(r"\s*status",l): print("/"+"/".join(path[1:]))
+          '); do
+            s=$(fdtget "$d" "$p" status); echo "$p $s"; [ "$s" = okay ] && n=$((n+1))
+          done
+          echo "okay nodes: $n"; [ "$n" = 4 ]
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: rocket-v19-3m-kernel
           path: out/
