@@ -61,7 +61,7 @@ jobs:
         run: |
           set -e
           mkdir out x
-          cp linux-image-*-v19test_*.deb out/
+          ls linux-image-*.deb; cp $(ls linux-image-*v19test*_arm64.deb | grep -v -- -dbg_) out/
           cp linux/arch/arm64/boot/dts/rockchip/rk3576-lckfb-tspi-3m.dtb out/
           cp linux/.config out/config-v19test
           cp downgrades.txt out/
