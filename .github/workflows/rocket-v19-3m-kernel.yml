@@ -1,0 +1,77 @@
+name: rocket v19 test kernel for the TaishanPi 3M (fork only)
+
+on:
+  push:
+    branches: [rocket-v19-3m-kernel]
+  workflow_dispatch:
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space and tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison \
+            libssl-dev libelf-dev bc dpkg-dev rsync kmod cpio python3 device-tree-compiler
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: next-20261218 + v19 + test-only 3M NPU dts
+        run: |
+          git clone -q --depth 1 --branch next-20261218 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git linux
+          cd linux
+          git config user.name ci; git config user.email ci@example.invalid
+          git am -q ../patches/*.patch
+          git apply ../test-3m-npu.diff
+          git log --oneline -9
+
+      - name: config from Armbian bleedingedge
+        run: |
+          cd linux
+          curl -fsSL -o armbian.config \
+            https://raw.githubusercontent.com/armbian/build/main/config/kernel/linux-rockchip64-bleedingedge.config
+          cp armbian.config .config
+          ./scripts/config -e DRM_ACCEL -m DRM_ACCEL_ROCKET -d LOCALVERSION_AUTO \
+            --set-str LOCALVERSION "-v19test"
+          make -s olddefconfig
+          echo "== built-ins that olddefconfig turned into modules or dropped:"
+          grep '=y$' armbian.config | sed 's/=y$//' | while read o; do
+            v=$(grep -E "^$o=" .config | cut -d= -f2); [ "$v" = y ] || echo "$o: y -> ${v:-unset}"
+          done | tee ../downgrades.txt
+          grep -E '^CONFIG_DRM_ACCEL_ROCKET=m' .config
+
+      - name: build the deb and the dtb
+        run: |
+          cd linux
+          make -s -j$(nproc) bindeb-pkg KDEB_PKGVERSION=1
+          make -s rockchip/rk3576-lckfb-tspi-3m.dtb
+          ls -la ../*.deb
+
+      - name: check
+        run: |
+          set -e
+          mkdir out x
+          cp linux-image-*-v19test_*.deb out/
+          cp linux/arch/arm64/boot/dts/rockchip/rk3576-lckfb-tspi-3m.dtb out/
+          cp linux/.config out/config-v19test
+          cp downgrades.txt out/
+          dpkg-deb -x out/linux-image-*.deb x
+          ko=$(find x -name rocket.ko)
+          /sbin/modinfo "$ko" | grep -q 'rockchip,rk3576-rknn-core'
+          for n in /npu@27700000 /npu@27708000 /iommu@27702000 /iommu@2770a000; do
+            echo "$n $(fdtget out/rk3576-lckfb-tspi-3m.dtb $n status)"
+            [ "$(fdtget out/rk3576-lckfb-tspi-3m.dtb $n status)" = okay ]
+          done
+          (cd out && sha256sum * | tee SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocket-v19-3m-kernel
+          path: out/
+          compression-level: 0
