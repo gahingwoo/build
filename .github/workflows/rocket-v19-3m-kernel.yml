@@ -16,7 +16,8 @@ jobs:
             /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends build-essential flex bison \
-            libssl-dev libelf-dev bc dpkg-dev rsync kmod cpio python3 device-tree-compiler
+            libssl-dev libelf-dev bc dpkg-dev rsync kmod cpio python3 device-tree-compiler \
+            debhelper libdw-dev
           df -h /
 
       - uses: actions/checkout@v4
@@ -29,6 +30,8 @@ jobs:
           git config user.name ci; git config user.email ci@example.invalid
           git am -q ../patches/*.patch
           git apply ../test-3m-npu.diff
+          # test only: the 3M's Ethernet PHY (MaxIO, id 7b74.4412) needs Armbian's driver
+          patch -p1 -s < ../test-maxio-phy.patch
           git log --oneline -9
 
       - name: config from Armbian bleedingedge
@@ -45,6 +48,7 @@ jobs:
             v=$(grep -E "^$o=" .config | cut -d= -f2); [ "$v" = y ] || echo "$o: y -> ${v:-unset}"
           done | tee ../downgrades.txt
           grep -E '^CONFIG_DRM_ACCEL_ROCKET=m' .config
+          grep -E '^CONFIG_MAXIO_PHY=y' .config
 
       - name: build the deb and the dtb
         run: |
