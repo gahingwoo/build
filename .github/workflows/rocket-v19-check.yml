@@ -19,9 +19,9 @@ jobs:
             libssl-dev libelf-dev bc python3-pip yamllint device-tree-compiler
           pip3 install --break-system-packages -q dtschema
 
-      - name: linux-next at next-20261218
+      - name: linux-next at next-20261221
         run: |
-          git clone -q --depth 1 --branch next-20261218 \
+          git clone -q --depth 1 --branch next-20261221 \
             https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git linux
           cd linux
           git config user.name ci; git config user.email ci@example.invalid

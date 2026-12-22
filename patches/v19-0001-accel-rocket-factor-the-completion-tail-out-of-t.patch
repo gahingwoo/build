@@ -1,8 +1,11 @@
-From d944079a9a3e8ff5bbb517fa65ecbfb827400732 Mon Sep 17 00:00:00 2001
+From 555180581739a280e44e67270449114f14b77693 Mon Sep 17 00:00:00 2001
+Message-ID: <555180581739a280e44e67270449114f14b77693.1797916149.git.gahing@gahingwoo.com>
+In-Reply-To: <cover.1797916149.git.gahing@gahingwoo.com>
+References: <cover.1797916149.git.gahing@gahingwoo.com>
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 17 Aug 2026 20:47:52 +1200
-Subject: [PATCH 2/8] accel/rocket: factor the completion tail out of the IRQ
- handler
+Subject: [PATCH v19 1/7] accel/rocket: factor the completion tail out of the
+ IRQ handler
 
 Move the part of the IRQ handler that starts the next task or finishes
 the job into rocket_job_next_locked(). No functional change.

@@ -1,7 +1,11 @@
-From 62c00d3527c5968bc584db1dbe23b19a830e50c1 Mon Sep 17 00:00:00 2001
+From 8e9eb05a52abc8a64ed5becdcb634273ef7d3e40 Mon Sep 17 00:00:00 2001
+Message-ID: <8e9eb05a52abc8a64ed5becdcb634273ef7d3e40.1797916149.git.gahing@gahingwoo.com>
+In-Reply-To: <cover.1797916149.git.gahing@gahingwoo.com>
+References: <cover.1797916149.git.gahing@gahingwoo.com>
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Thu, 6 Aug 2026 18:30:48 +1200
-Subject: [PATCH 8/8] arm64: dts: rockchip: enable the NPU on rk3576-rock-4d
+Subject: [PATCH v19 7/7] arm64: dts: rockchip: enable the NPU on
+ rk3576-rock-4d
 
 Enable both NPU cores and their IOMMUs, and make vdd_npu_s0 the supply
 of the NPU power domain.

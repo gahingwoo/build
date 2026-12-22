@@ -1,8 +1,11 @@
-From 83588585101de1f3817c613448a77a7c18f7ed24 Mon Sep 17 00:00:00 2001
+From e2bba709ff5b38aed366c801d37a7cb2b517fd53 Mon Sep 17 00:00:00 2001
+Message-ID: <e2bba709ff5b38aed366c801d37a7cb2b517fd53.1797916149.git.gahing@gahingwoo.com>
+In-Reply-To: <cover.1797916149.git.gahing@gahingwoo.com>
+References: <cover.1797916149.git.gahing@gahingwoo.com>
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 23 Nov 2026 14:13:02 +1300
-Subject: [PATCH 4/8] accel/rocket: take the core clocks and resets from the
- devicetree
+Subject: [PATCH v19 3/7] accel/rocket: take the core clocks and resets from
+ the devicetree
 
 The RK3576 NPU core has six clocks and one reset, the RK3588 core four
 clocks and two resets. Take all clocks and resets the core node lists

@@ -1,7 +1,10 @@
-From 997e913531984c633f894c041649272954cd9549 Mon Sep 17 00:00:00 2001
+From d3a2aabafb4a921792878ef5aa6b5d2a4b350fde Mon Sep 17 00:00:00 2001
+Message-ID: <d3a2aabafb4a921792878ef5aa6b5d2a4b350fde.1797916149.git.gahing@gahingwoo.com>
+In-Reply-To: <cover.1797916149.git.gahing@gahingwoo.com>
+References: <cover.1797916149.git.gahing@gahingwoo.com>
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 23 Nov 2026 14:14:47 +1300
-Subject: [PATCH 5/8] accel/rocket: add a GET_PARAM ioctl for the hardware
+Subject: [PATCH v19 4/7] accel/rocket: add a GET_PARAM ioctl for the hardware
  version
 
 Add DRM_IOCTL_ROCKET_GET_PARAM so that userspace can tell which NPU it

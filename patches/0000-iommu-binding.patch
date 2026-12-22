@@ -1,7 +1,7 @@
 From 675b52eeab4e998a7653eba514cacd3c14d79578 Mon Sep 17 00:00:00 2001
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Mon, 17 Aug 2026 20:48:34 +1200
-Subject: [PATCH 1/8] dt-bindings: iommu: rockchip: describe the RK3576 NPU MMU
+Subject: [PATCH] dt-bindings: iommu: rockchip: describe the RK3576 NPU MMU
 
 The RK3576 NPU IOMMU is compatible with rk3568-iommu but needs four
 clocks: aclk, iface and the two CBUF clocks. Without any one of them the
@@ -10,6 +10,10 @@ IOMMU reset fails and the NPU does not probe.
 Signed-off-by: Jiaxing Hu <gahing@gahingwoo.com>
 Acked-by: Conor Dooley <conor.dooley@microchip.com>
 ---
+This was patch 3/8 of v18 of the RK3576 NPU series. Heiko suggested
+sending it on its own. It is unchanged since v18:
+https://lore.kernel.org/all/f44a5cb03bf1ac543d35ff30a8411d1ee95525c3.1795478392.git.gahing@gahingwoo.com/
+
  .../bindings/iommu/rockchip,iommu.yaml        | 26 +++++++++++++++++++
  1 file changed, 26 insertions(+)
 
@@ -72,6 +76,8 @@ index 6ce41d11ff5e..e40c9ac2b463 100644
  additionalProperties: false
  
  examples:
+
+base-commit: 1c7085b7b1c1af7a491a7c8275f02acb853e4045
 -- 
 2.43.0
 

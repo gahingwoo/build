@@ -1,7 +1,11 @@
-From 5595ff180c4517a95c8440e7835cd29a25277fd0 Mon Sep 17 00:00:00 2001
+From 7031c1b5dc20ae3b41cd1278887d6435950b42e7 Mon Sep 17 00:00:00 2001
+Message-ID: <7031c1b5dc20ae3b41cd1278887d6435950b42e7.1797916149.git.gahing@gahingwoo.com>
+In-Reply-To: <cover.1797916149.git.gahing@gahingwoo.com>
+References: <cover.1797916149.git.gahing@gahingwoo.com>
 From: Jiaxing Hu <gahing@gahingwoo.com>
 Date: Thu, 6 Aug 2026 17:41:12 +1200
-Subject: [PATCH 3/8] dt-bindings: npu: rockchip: add rockchip,rk3576-rknn-core
+Subject: [PATCH v19 2/7] dt-bindings: npu: rockchip: add
+ rockchip,rk3576-rknn-core
 
 The RK3576 uses the same NPU block as the RK3588. Each of its two cores
 has six clocks (aclk_cbuf and hclk_cbuf on top of the RK3588's four), one
