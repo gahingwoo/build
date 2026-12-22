@@ -8,6 +8,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [trixie, resolute]
     steps:
       - name: Free disk space
         run: |
@@ -25,9 +29,9 @@ jobs:
 
       - name: Build
         run: |
-          ./compile.sh build ci BOARD=oneplus-negroni BRANCH=edge RELEASE=trixie \
+          ./compile.sh build ci BOARD=oneplus-negroni BRANCH=edge RELEASE=${{ matrix.release }} \
             BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no \
-            COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=no EXPERT=yes
+            COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=yes EXPERT=yes
 
       - name: Show image sizes
         if: always()
