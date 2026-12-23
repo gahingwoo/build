@@ -1,0 +1,48 @@
+name: FUSB302 lone Ra fix (fork only)
+
+on:
+  push:
+    branches: [fusb302-ra-toggle-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { board: lckfb-taishanpi-4m, branch: edge }
+          - { board: lckfb-taishanpi-3m, branch: bleedingedge }
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          sudo apt-get update -q
+      - uses: actions/checkout@v4
+      - name: Build
+        run: ./compile.sh kernel BOARD=${{ matrix.board }} BRANCH=${{ matrix.branch }} PREFER_DOCKER=no EXPERT=yes KERNEL_CONFIGURE=no
+      - name: Check that the patches went in
+        run: |
+          grep -h 'rk35xx-126[23]\|913-debug' output/logs/*.log | sort -u | head -20
+          x=$(mktemp -d); dpkg-deb -x output/debs/linux-image-*.deb "$x"
+          python3 - "$x"/boot/vmlinuz-* <<'P'
+          import sys, zlib
+          d = open(sys.argv[1], 'rb').read()
+          i = d.find(b'\x1f\x8b\x08')
+          t = d if d[56:60] == b'ARMd' else zlib.decompressobj(31).decompress(d[i:])
+          assert b'cannot set src current' in t, 'patch 1262 is not in the image'
+          print('patch 1262 is in the image')
+          P
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fusb302-ra-${{ matrix.branch }}
+          retention-days: 14
+          path: |
+            output/logs
+            output/debs/linux-image-*.deb
+            output/debs/linux-dtb-*.deb
