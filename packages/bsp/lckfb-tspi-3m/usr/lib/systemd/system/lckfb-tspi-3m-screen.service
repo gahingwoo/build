@@ -14,6 +14,8 @@ Type=oneshot
 # every later job that pulls in sysinit.target: three runs per boot.
 RemainAfterExit=yes
 ExecStart=/usr/libexec/lckfb-tspi-3m-screen
+# Also on the console, so that a restart does not come without a reason.
+StandardOutput=journal+console
 
 [Install]
 WantedBy=sysinit.target

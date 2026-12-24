@@ -108,7 +108,7 @@ echo "lckfb-tspi-1m-screen: detected '${want:-none}', configured '${have:-none}'
 n=$(cat "$REBOOTS" 2>/dev/null || echo 0)
 case "$n" in *[!0-9]* | "") n=0 ;; esac
 if [ "$n" -ge "$MAX_REBOOTS" ]; then
-	echo "lckfb-tspi-1m-screen: $n reboots in a row without a stable result, leaving it alone"
+	echo "lckfb-tspi-1m-screen: $n reboots in a row without a stable result, leaving it alone (rm $STATE* to try again)"
 	exit 0
 fi
 
@@ -137,5 +137,5 @@ if ! echo $((n + 1)) > "$REBOOTS"; then
 	exit 1
 fi
 sync
-echo "lckfb-tspi-1m-screen: overlays set to '$new', rebooting"
+echo "lckfb-tspi-1m-screen: screen changed from '${have:-none}' to '${want:-none}', restarting the board once"
 systemctl --no-block reboot
