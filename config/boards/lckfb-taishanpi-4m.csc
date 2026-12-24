@@ -61,6 +61,9 @@ function post_family_tweaks_bsp__lckfb_taishanpi_4m_board_files() {
 		[[ -x "${f}" ]] && mode=755
 		install -D -m "${mode}" "${f}" "${destination}/${f#"${src}/"}"
 	done < <(find "${src}" -type f -print0)
+	# Used by the screen autodetect before it restarts the board
+	install -D -m 755 "${SRC}/packages/bsp/lckfb-tspi-common/usr/libexec/lckfb-tspi-uefi-return" \
+		"${destination}/usr/libexec/lckfb-tspi-uefi-return"
 }
 
 function post_customize_image__lckfb_taishanpi_4m_board_services() {

@@ -1,0 +1,115 @@
+#!/bin/sh
+# LCKFB TaishanPi 1M, 3M and 4M: come back to Armbian after a restart when
+# UEFI firmware on the eMMC started it.
+#
+# With UEFI firmware (edk2-rk3576, edk2-rk3588, quartz64_uefi) and another
+# system on the board, choosing Armbian in the firmware's list starts it
+# once: the firmware leaves a request in one eMMC sector, and its SPL erases
+# that request and starts Armbian's U-Boot. The next start is the firmware's
+# default again. This script leaves the same request, so that a restart
+# Armbian needs itself does not end in the other system.
+#
+# Nothing is written unless the eMMC holds both that SPL and that firmware,
+# the request sector is empty and there is a U-Boot the SPL can start.
+#
+# Usage: lckfb-tspi-uefi-return 1m|3m|4m
+# Exit status: 0 if the request was written, 1 if not.
+
+# Sectors of 512 bytes on the eMMC, from the firmware's ArmbianOnce.h:
+# the request, the copy of Armbian's U-Boot, the firmware itself, and how
+# many sectors from 64 can hold the SPL.
+case "$1" in
+	1m) request=30719 slot=8192 firmware=20480 image=uboot spl=2048 ;;
+	3m) request=16383 slot=65536 firmware=16384 image=edk2 spl=2048 ;;
+	4m) request=2047 slot=65536 firmware=2048 image=edk2 spl=1983 ;;
+	*)
+		echo "Usage: $0 1m|3m|4m" >&2
+		exit 1
+		;;
+esac
+# Armbian's U-Boot on its own SD card. The 1M cannot be asked to start it.
+sd_uboot=16384
+
+export LC_ALL=C
+
+# Started by the UEFI firmware directly, which has a boot order of its own.
+[ -d /sys/firmware/efi ] && exit 1
+
+emmc=""
+sd=""
+for d in /sys/block/mmcblk[0-9]; do
+	case "$(cat "$d/device/type" 2> /dev/null)" in
+		MMC) emmc=/dev/${d##*/} ;;
+		SD) sd=/dev/${d##*/} ;;
+	esac
+done
+[ -n "$emmc" ] || exit 1
+
+# device, first sector, number of sectors
+sectors() {
+	dd if="$1" bs=512 skip="$2" count="$3" 2> /dev/null
+}
+
+# U-Boot and the firmware are both FIT images, which start with this number.
+is_fit() {
+	[ "$(sectors "$1" "$2" 1 | od -An -tx1 -N4 | tr -d ' ')" = d00dfeed ]
+}
+
+le32() {
+	for shift in 0 8 16 24; do
+		# shellcheck disable=SC2059
+		printf "\\$(printf '%03o' $(($1 >> shift & 255)))"
+	done
+}
+
+# Every SPL that takes requests contains this text. Look for the firmware
+# too: an SPL alone may be left over from firmware that is gone.
+sectors "$emmc" 64 "$spl" | grep -qaF 'ArmbianOnce/1' || exit 1
+is_fit "$emmc" "$firmware" || exit 1
+sectors "$emmc" "$firmware" 8 | grep -qaF "$image" || exit 1
+
+# From here on the firmware is there, so say why nothing is written.
+if [ "$(sectors "$emmc" "$request" 1 | tr -d '\0' | wc -c)" -ne 0 ]; then
+	echo "lckfb-tspi-uefi-return: eMMC sector $request is not empty, not touching it"
+	exit 1
+fi
+
+# The U-Boot on the SD card if this Armbian is on that card, else the copy
+# on the eMMC. The firmware makes no copy when it uses the one on a card.
+boot=$(findmnt -nvo SOURCE -T /boot 2> /dev/null)
+sd_ok=no
+[ "$1" != 1m ] && [ -n "$sd" ] && is_fit "$sd" "$sd_uboot" && sd_ok=yes
+slot_ok=no
+is_fit "$emmc" "$slot" && slot_ok=yes
+if [ "$sd_ok" = yes ] && { [ "$slot_ok" = no ] || [ "${boot#"$sd"p}" != "$boot" ]; }; then
+	target=1
+	where=0
+elif [ "$slot_ok" = yes ]; then
+	target=2
+	where=$slot
+else
+	echo "lckfb-tspi-uefi-return: no U-Boot found that the firmware could start"
+	exit 1
+fi
+
+record=$(mktemp -p /run) || exit 1
+trap 'rm -f "$record"' EXIT
+{
+	printf ARMBONCE
+	le32 1
+	le32 "$target"
+	le32 "$where"
+	head -c 488 /dev/zero
+} > "$record"
+# The CRC-32 of these 508 bytes, which is in the last 8 bytes gzip writes.
+crc=$(gzip -c "$record" | tail -c 8 | od -An -tu4 -N4 --endian=little | tr -d ' ')
+le32 "$crc" >> "$record"
+[ "$(wc -c < "$record")" -eq 512 ] || exit 1
+
+if dd if="$record" of="$emmc" bs=512 seek="$request" conv=notrunc,fsync 2> /dev/null &&
+	sectors "$emmc" "$request" 1 | cmp -s - "$record"; then
+	echo "lckfb-tspi-uefi-return: asked the UEFI firmware to start Armbian again"
+	exit 0
+fi
+echo "lckfb-tspi-uefi-return: could not write to $emmc, the UEFI firmware starts its default system"
+exit 1

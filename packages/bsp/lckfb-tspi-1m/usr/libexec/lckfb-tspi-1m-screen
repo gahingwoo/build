@@ -138,4 +138,7 @@ if ! echo $((n + 1)) > "$REBOOTS"; then
 fi
 sync
 echo "lckfb-tspi-1m-screen: screen changed from '${have:-none}' to '${want:-none}', restarting the board once"
+# With UEFI firmware and another system on the board, this restart would
+# start the firmware's default system. Ask for Armbian again.
+/usr/libexec/lckfb-tspi-uefi-return 1m
 systemctl --no-block reboot
