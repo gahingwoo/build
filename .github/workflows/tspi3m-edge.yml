@@ -1,8 +1,8 @@
-name: Build TaishanPi 3M edge image (fork only)
+name: Build TaishanPi 3M edge kernel (fork only)
 
 on:
   push:
-    branches: [tspi3m-edge-image-ci]
+    branches: [tspi3m-edge-fixes]
   workflow_dispatch:
 
 permissions:
@@ -21,31 +21,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          ./compile.sh build BOARD=lckfb-taishanpi-3m BRANCH=edge RELEASE=resolute \
-            BUILD_MINIMAL=no BUILD_DESKTOP=yes DESKTOP_ENVIRONMENT=gnome DESKTOP_TIER=mid \
-            KERNEL_CONFIGURE=no COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=no EXPERT=yes
-      - name: Inspect
-        run: |
-          set -x
-          ls -l output/images/
-          xz=$(ls output/images/*.img.xz | head -n1)
-          xz -dc "$xz" > /tmp/i.img
-          sudo sgdisk -p /tmp/i.img
-          sudo dd if=/tmp/i.img bs=512 skip=16384 count=1 status=none | hexdump -C | head -n 3
-          dev=$(sudo losetup -fP --show /tmp/i.img)
-          sudo mkdir -p /mnt/img
-          sudo mount -o ro "$(sudo blkid -t TYPE=ext4 -o device "$dev"p* | head -n1)" /mnt/img
-          cat /mnt/img/etc/armbian-release /mnt/img/boot/armbianEnv.txt
-          ls -l /mnt/img/boot /mnt/img/boot/dtb/rockchip/rk3576-lckfb-tspi-3m.dtb
-          grep -A1 -E '^Package: (gnome-shell|gdm3|linux-image-edge.*)$' /mnt/img/var/lib/dpkg/status
-          sudo umount /mnt/img; sudo losetup -d "$dev"; rm -f /tmp/i.img
+          ./compile.sh kernel BOARD=lckfb-taishanpi-3m BRANCH=edge RELEASE=resolute \
+            KERNEL_CONFIGURE=no PREFER_DOCKER=no EXPERT=yes ARTIFACT_IGNORE_CACHE=yes
+      - run: find output -name "*.deb" | xargs ls -l
+      - run: mkdir debs && find output/debs -name "linux-*edge*.deb" -not -name "*libc*" -exec cp -L {} debs/ \;
       - uses: actions/upload-artifact@v4
-        with:
-          name: lckfb-taishanpi-3m-edge-resolute-gnome
-          path: output/images/
-          compression-level: 0
+        with: { name: tspi3m-edge-kernel, path: debs/, compression-level: 0 }
       - uses: actions/upload-artifact@v4
         if: always()
-        with:
-          name: build-logs
-          path: output/logs/
+        with: { name: build-logs, path: output/logs/ }
