@@ -25,7 +25,7 @@ jobs:
       - name: Build
         run: |
           ./compile.sh kernel BOARD=lckfb-taishanpi-4m BRANCH=${{ matrix.branch }} \
-            KERNEL_CONFIGURE=no PREFER_DOCKER=no EXPERT=yes ARTIFACT_IGNORE_CACHE=yes
+            KERNEL_CONFIGURE=no PREFER_DOCKER=yes EXPERT=yes ARTIFACT_IGNORE_CACHE=yes
       - run: ls -lR output/debs | head -40
       - uses: actions/upload-artifact@v4
         with:
