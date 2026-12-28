@@ -519,6 +519,7 @@
 
 		connector {
 			compatible = "usb-c-connector";
+			vbus-floating;
 			data-role = "dual";
 			label = "USB-C";
 			/* TODO: verify on board: source role and data role swap */
