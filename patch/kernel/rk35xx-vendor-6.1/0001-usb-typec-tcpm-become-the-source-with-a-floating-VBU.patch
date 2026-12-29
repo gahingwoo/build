@@ -1,36 +1,40 @@
+From 1da7b460361b7c84cb377ab7e1256b0aef31d2cd Mon Sep 17 00:00:00 2001
 From: gahingwoo <gahing@gahingwoo.com>
-Date: Mon, 28 Dec 2026 23:07:00 +1300
-Subject: usb: typec: tcpm: become the source with a floating VBUS
+Date: Tue, 29 Dec 2026 18:59:18 +1300
+Subject: [PATCH 1/3] usb: typec: tcpm: become the source with a floating VBUS
 
-On the TaishanPi 4M nothing discharges VBUS of the USB-C port, and the
-FUSB302 reports VBUS_OK with nothing plugged in and the switch off. The port
-then waits in SRC_ATTACH_WAIT for vSafe0V for ever, and a DisplayPort cable
-that draws nothing from VBUS gets no picture. With the vbus-floating property,
-do not wait for it when the partner presents Rd and our own supply is off.
+On a TaishanPi 4M the FUSB302 reports VBUS_OK from the start, with the
+port's own switch off. The port then waits in SRC_ATTACH_WAIT for vSafe0V for
+ever, and a bidirectional USB-C to DisplayPort cable gets no picture. With the
+vbus-floating property, do not wait for it when the partner presents Rd, which
+makes it a sink, and our own supply is off.
 
 Signed-off-by: gahingwoo <gahing@gahingwoo.com>
 ---
+ drivers/usb/typec/tcpm/tcpm.c | 42 +++++++++++++++++++++++++++++------
+ 1 file changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/tcpm.c b/drivers/usb/typec/tcpm/tcpm.c
+index 6976d6d..21d47a2 100644
 --- a/drivers/usb/typec/tcpm/tcpm.c
 +++ b/drivers/usb/typec/tcpm/tcpm.c
-@@ -342,6 +342,8 @@
+@@ -342,6 +342,8 @@ struct tcpm_port {
  
  	bool vbus_never_low;
  	bool vbus_source;
-+	/* VBUS has no discharge path on this board, see tcpm_vbus_is_residue(). */
++	/* VBUS can be there with our own supply off, see tcpm_vbus_is_residue(). */
 +	bool vbus_floats;
  	bool vbus_charge;
  
  	/* Set to true when Discover_Identity Command is expected to be sent in Ready states. */
-@@ -4044,12 +4046,26 @@
+@@ -4044,12 +4046,24 @@ static void tcpm_set_initial_svdm_version(struct tcpm_port *port)
  	}
  }
  
 +/*
-+ * On a board without a discharge path on VBUS, the leakage of the load switch
-+ * that is off can hold VBUS above the TCPC's VBUS_OK threshold for as long as
-+ * nothing draws current from it. A partner that presents Rd is a sink and does
-+ * not drive VBUS, so with our own supply off such a voltage does not have to
-+ * decay before we become the source.
++ * A partner that presents Rd is a sink and does not drive VBUS. On a port with
++ * the vbus-floating property, a VBUS that is there with our own supply off does
++ * not have to decay before we become the source.
 + */
 +static bool tcpm_vbus_is_residue(struct tcpm_port *port)
 +{
@@ -48,7 +52,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  
  	port->enter_state = port->state;
  	switch (port->state) {
-@@ -4075,7 +4091,8 @@
+@@ -4075,7 +4089,8 @@ static void run_state_machine(struct tcpm_port *port)
  		else if (tcpm_port_is_audio(port))
  			tcpm_set_state(port, AUDIO_ACC_ATTACHED,
  				       PD_T_CC_DEBOUNCE);
@@ -58,7 +62,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  			tcpm_set_state(port,
  				       tcpm_try_snk(port) ? SNK_TRY
  							  : SRC_ATTACHED,
-@@ -4137,9 +4154,14 @@
+@@ -4137,9 +4152,14 @@ static void run_state_machine(struct tcpm_port *port)
  		break;
  
  	case SRC_ATTACHED:
@@ -75,7 +79,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  		break;
  	case SRC_STARTUP:
  		opmode =  tcpm_get_pwr_opmode(tcpm_rp_cc(port));
-@@ -4636,6 +4658,7 @@
+@@ -4636,6 +4656,7 @@ static void run_state_machine(struct tcpm_port *port)
  		tcpm_set_state(port, SRC_HARD_RESET_VBUS_ON, PD_T_SAFE_0V + PD_T_SRC_RECOVER);
  		break;
  	case SRC_HARD_RESET_VBUS_ON:
@@ -83,7 +87,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  		tcpm_set_vconn(port, true);
  		tcpm_set_vbus(port, true);
  		if (port->ams == HARD_RESET)
-@@ -4643,7 +4666,10 @@
+@@ -4643,7 +4664,10 @@ static void run_state_machine(struct tcpm_port *port)
  		if (port->pd_supported)
  			port->tcpc->set_pd_rx(port->tcpc, true);
  		tcpm_set_attached_state(port, true);
@@ -95,7 +99,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  		break;
  	case SNK_HARD_RESET_SINK_OFF:
  		/* Do not discharge/disconnect during hard reseet */
-@@ -5199,11 +5225,13 @@
+@@ -5199,11 +5223,13 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
  
  	case SRC_TRYWAIT:
  		/* Hand over to state machine if needed */
@@ -111,7 +115,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  			tcpm_set_state(port, SRC_TRYWAIT, 0);
  		break;
  	case SNK_TRY_WAIT_DEBOUNCE:
-@@ -5314,7 +5342,8 @@
+@@ -5314,7 +5340,8 @@ static void _tcpm_pd_vbus_on(struct tcpm_port *port)
  		/* Do nothing, Waiting for Rd to be detected */
  		break;
  	case SRC_TRYWAIT_DEBOUNCE:
@@ -121,7 +125,7 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  		break;
  	case SNK_TRY_WAIT_DEBOUNCE:
  		/* Do nothing, waiting for PD_DEBOUNCE to do be done */
-@@ -6267,6 +6296,7 @@
+@@ -6267,6 +6294,7 @@ static int tcpm_fw_get_caps(struct tcpm_port *port,
  		return ret;
  
  	port->port_type = port->typec_caps.type;
@@ -129,17 +133,6 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  	port->pd_supported = !fwnode_property_read_bool(fwnode, "pd-disable");
  
  	ret = fwnode_property_read_u32(fwnode, "pd-revision", &pd_revision);
---- a/arch/arm64/boot/dts/rockchip/rk3588-lckfb-tspi-4m-core.dtsi
-+++ b/arch/arm64/boot/dts/rockchip/rk3588-lckfb-tspi-4m-core.dtsi
-@@ -391,8 +391,10 @@
- 
- 		connector {
- 			compatible = "usb-c-connector";
-+			self-powered;
-+			vbus-floating;
- 			label = "USB-C";
- 			data-role = "dual";
- 			power-role = "dual";
--			try-power-role = "sink";
-+			try-power-role = "source";
- 			op-sink-microwatt = <1000000>;
+-- 
+2.43.0
+
