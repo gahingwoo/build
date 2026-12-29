@@ -1,0 +1,39 @@
+name: TaishanPi 4M test kernels (fork only)
+
+on:
+  push:
+    branches: [tspi4m-edge-test]
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [vendor, edge]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          df -h /
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          ./compile.sh kernel BOARD=lckfb-taishanpi-4m BRANCH=${{ matrix.branch }} \
+            KERNEL_CONFIGURE=no PREFER_DOCKER=yes EXPERT=yes ARTIFACT_IGNORE_CACHE=yes
+      - run: ls -lR output/debs | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tspi4m-kernel-${{ matrix.branch }}
+          path: |
+            output/debs/**/linux-image-*.deb
+            output/debs/**/linux-dtb-*.deb
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "logs-${{ matrix.branch }}", path: output/logs/ }
