@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: [vendor, edge]
+        branch: [vendor]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     steps:
