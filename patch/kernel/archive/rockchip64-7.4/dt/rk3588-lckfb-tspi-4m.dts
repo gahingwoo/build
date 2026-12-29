@@ -519,6 +519,7 @@
 
 		connector {
 			compatible = "usb-c-connector";
+			self-powered;
 			vbus-floating;
 			data-role = "dual";
 			label = "USB-C";

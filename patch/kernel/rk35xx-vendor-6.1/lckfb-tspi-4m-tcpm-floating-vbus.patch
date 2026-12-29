@@ -131,10 +131,11 @@ Signed-off-by: gahingwoo <gahing@gahingwoo.com>
  	ret = fwnode_property_read_u32(fwnode, "pd-revision", &pd_revision);
 --- a/arch/arm64/boot/dts/rockchip/rk3588-lckfb-tspi-4m-core.dtsi
 +++ b/arch/arm64/boot/dts/rockchip/rk3588-lckfb-tspi-4m-core.dtsi
-@@ -391,8 +391,9 @@
+@@ -391,8 +391,10 @@
  
  		connector {
  			compatible = "usb-c-connector";
++			self-powered;
 +			vbus-floating;
  			label = "USB-C";
  			data-role = "dual";
