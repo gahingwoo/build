@@ -17,11 +17,11 @@ into an empty dock later is still an edge.
 
 Signed-off-by: gahingwoo <gahing@gahingwoo.com>
 ---
- drivers/usb/typec/altmodes/displayport.c | 67 +++++++++++++++++++++++-
- 1 file changed, 66 insertions(+), 1 deletion(-)
+ drivers/usb/typec/altmodes/displayport.c | 76 +++++++++++++++++++++++-
+ 1 file changed, 75 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/usb/typec/altmodes/displayport.c b/drivers/usb/typec/altmodes/displayport.c
-index ff3c79f..ff00b96 100644
+index ff3c79f..858c017 100644
 --- a/drivers/usb/typec/altmodes/displayport.c
 +++ b/drivers/usb/typec/altmodes/displayport.c
 @@ -30,6 +30,9 @@ enum {
@@ -45,18 +45,27 @@ index ff3c79f..ff00b96 100644
  	struct typec_altmode *alt;
  	const struct typec_altmode *port;
  	struct fwnode_handle *connector_fwnode;
-@@ -278,6 +285,10 @@ static int dp_altmode_configured(struct dp_altmode *dp)
+@@ -278,6 +285,19 @@ static int dp_altmode_configured(struct dp_altmode *dp)
  		}
  	}
  
-+	dp->hpd_wait = dp->hpd_lost && dp->data.conf && !dp->hpd;
++	/* USB only: no HPD to wait for, and an assumed one is over */
++	if (!DP_CONF_CURRENTLY(dp->data.conf) && dp->hpd_assumed) {
++		dp->hpd_assumed = false;
++		dp->data.status &= ~DP_STATUS_HPD_STATE;
++		drm_connector_oob_hotplug_event(dp->connector_fwnode,
++						connector_status_disconnected);
++	}
++
++	dp->hpd_wait = dp->hpd_lost && !dp->hpd &&
++		       DP_CONF_CURRENTLY(dp->data.conf);
 +	if (dp->hpd_wait)
 +		mod_delayed_work(system_percpu_wq, &dp->hpd_work, DP_HPD_WAIT);
 +
  	return dp_altmode_notify(dp);
  }
  
-@@ -291,6 +302,8 @@ static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
+@@ -291,6 +311,8 @@ static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
  		return svdm_version;
  
  	header = DP_HEADER(dp, svdm_version, DP_CMD_CONFIGURE);
@@ -65,7 +74,7 @@ index ff3c79f..ff00b96 100644
  	ret = typec_altmode_notify(dp->alt, TYPEC_STATE_SAFE, &dp->data);
  	if (ret) {
  		dev_err(&dp->alt->dev,
-@@ -376,6 +389,7 @@ static void dp_altmode_work(struct work_struct *work)
+@@ -376,6 +398,7 @@ static void dp_altmode_work(struct work_struct *work)
  		}
  		break;
  	case DP_STATE_EXIT:
@@ -73,7 +82,7 @@ index ff3c79f..ff00b96 100644
  		if (typec_altmode_exit(dp->alt))
  			dev_err(&dp->alt->dev, "Exit Mode Failed!\n");
  		break;
-@@ -399,6 +413,33 @@ disable_prime:
+@@ -399,6 +422,33 @@ disable_prime:
  	mutex_unlock(&dp->lock);
  }
  
@@ -89,7 +98,7 @@ index ff3c79f..ff00b96 100644
 +
 +	mutex_lock(&dp->lock);
 +
-+	if (dp->hpd_wait && !dp->hpd && DP_CONF_GET_PIN_ASSIGN(dp->data.conf) &&
++	if (dp->hpd_wait && !dp->hpd && DP_CONF_CURRENTLY(dp->data.conf) &&
 +	    dp->data.status & DP_STATUS_ENABLED) {
 +		dev_info(&dp->alt->dev, "no HPD, looking for the sink\n");
 +		dp->hpd_wait = false;
@@ -107,7 +116,7 @@ index ff3c79f..ff00b96 100644
  static void dp_altmode_attention(struct typec_altmode *alt, const u32 vdo)
  {
  	struct dp_altmode *dp = typec_altmode_get_drvdata(alt);
-@@ -407,6 +448,17 @@ static void dp_altmode_attention(struct typec_altmode *alt, const u32 vdo)
+@@ -407,6 +457,17 @@ static void dp_altmode_attention(struct typec_altmode *alt, const u32 vdo)
  	mutex_lock(&dp->lock);
  
  	old_state = dp->state;
@@ -125,7 +134,7 @@ index ff3c79f..ff00b96 100644
  	dp->data.status = vdo;
  
  	if (old_state != DP_STATE_IDLE)
-@@ -451,7 +503,9 @@ static int dp_altmode_vdm(struct typec_altmode *alt,
+@@ -451,7 +512,9 @@ static int dp_altmode_vdm(struct typec_altmode *alt,
  			typec_altmode_update_active(alt, false);
  			dp->data.status = 0;
  			dp->data.conf = 0;
@@ -136,7 +145,7 @@ index ff3c79f..ff00b96 100644
  				drm_connector_oob_hotplug_event(dp->connector_fwnode,
  								connector_status_disconnected);
  				dp_altmode_update_extcon_hpd_status(dp, false);
-@@ -575,6 +629,10 @@ static int dp_altmode_activate(struct typec_altmode *alt, int activate)
+@@ -575,6 +638,10 @@ static int dp_altmode_activate(struct typec_altmode *alt, int activate)
  		}
  		return typec_altmode_enter(alt, NULL);
  	} else {
@@ -147,7 +156,7 @@ index ff3c79f..ff00b96 100644
  		return typec_altmode_exit(alt);
  	}
  }
-@@ -855,6 +913,7 @@ int dp_altmode_probe(struct typec_altmode *alt)
+@@ -855,6 +922,7 @@ int dp_altmode_probe(struct typec_altmode *alt)
  	}
  
  	INIT_WORK(&dp->work, dp_altmode_work);
@@ -155,7 +164,7 @@ index ff3c79f..ff00b96 100644
  	mutex_init(&dp->lock);
  	dp->port = port;
  	dp->alt = alt;
-@@ -869,6 +928,7 @@ int dp_altmode_probe(struct typec_altmode *alt)
+@@ -869,6 +937,7 @@ int dp_altmode_probe(struct typec_altmode *alt)
  	dp->plug_prime = plug;
  
  	fwnode = dev_fwnode(alt->dev.parent->parent); /* typec_port fwnode */
@@ -163,7 +172,7 @@ index ff3c79f..ff00b96 100644
  	if (fwnode_property_present(fwnode, "displayport"))
  		dp->connector_fwnode = fwnode_find_reference(fwnode, "displayport", 0);
  	else
-@@ -897,6 +957,11 @@ void dp_altmode_remove(struct typec_altmode *alt)
+@@ -897,6 +966,11 @@ void dp_altmode_remove(struct typec_altmode *alt)
  {
  	struct dp_altmode *dp = typec_altmode_get_drvdata(alt);
  
