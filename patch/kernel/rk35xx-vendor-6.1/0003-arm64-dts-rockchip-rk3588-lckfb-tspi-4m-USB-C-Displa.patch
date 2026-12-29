@@ -1,4 +1,4 @@
-From 7db6b380dd6df167ebcd1a146053638677c8b380 Mon Sep 17 00:00:00 2001
+From ad13a0f869859991ec3be61c71239db268c09b5b Mon Sep 17 00:00:00 2001
 From: gahingwoo <gahing@gahingwoo.com>
 Date: Tue, 29 Dec 2026 18:59:19 +1300
 Subject: [PATCH] arm64: dts: rockchip: rk3588-lckfb-tspi-4m: USB-C DisplayPort
