@@ -1,0 +1,142 @@
+From: gahingwoo <gahing@gahingwoo.com>
+Date: Tue, 29 Dec 2026 16:55:00 +1300
+Subject: usb: typec: displayport: ask for HPD when no Attention came
+
+Test for the TaishanPi 4M. VBUS of its USB-C port never goes away over a
+restart, so a DisplayPort cable takes the new session for the old one and
+does not send its HPD again. Ask with a Status Update, and look for the sink
+when that does not help. Log the status words.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+--- a/drivers/usb/typec/altmodes/displayport.c	2026-12-29 16:51:30.557532286 +1300
++++ b/drivers/usb/typec/altmodes/displayport.c	2026-12-29 16:51:30.623873202 +1300
+@@ -27,6 +27,10 @@
+ 	DP_CONF_DUAL_D,
+ };
+ 
++/* Status Updates sent when no Attention came after Configure */
++#define DP_HPD_ASKS		3
++#define DP_HPD_ASK_DELAY	msecs_to_jiffies(1000)
++
+ /* Pin assignments that use USB3.1 Gen2 signaling to carry DP protocol */
+ #define DP_PIN_ASSIGN_GEN2_BR_MASK	(BIT(DP_PIN_ASSIGN_A) | \
+ 					 BIT(DP_PIN_ASSIGN_B))
+@@ -64,6 +68,8 @@
+ 
+ 	struct mutex lock; /* device lock */
+ 	struct work_struct work;
++	struct delayed_work hpd_work;
++	unsigned int hpd_asks;
+ 	struct typec_altmode *alt;
+ 	const struct typec_altmode *port;
+ 	struct fwnode_handle *connector_fwnode;
+@@ -184,6 +190,11 @@
+ 		dp->pending_hpd = false;
+ 	}
+ 
++	if (dp->data.conf && !(dp->data.status & DP_STATUS_HPD_STATE)) {
++		dp->hpd_asks = 0;
++		mod_delayed_work(system_wq, &dp->hpd_work, DP_HPD_ASK_DELAY);
++	}
++
+ 	return dp_altmode_notify(dp);
+ }
+ 
+@@ -258,6 +269,50 @@
+ 	mutex_unlock(&dp->lock);
+ }
+ 
++/*
++ * A partner that never saw VBUS go away takes a restart of the port for the
++ * same connection and does not send its HPD again. Ask for it, and when the
++ * answers say nothing either, let the DisplayPort driver look for the sink.
++ */
++static void dp_altmode_hpd_work(struct work_struct *work)
++{
++	struct dp_altmode *dp = container_of(to_delayed_work(work),
++					     struct dp_altmode, hpd_work);
++	int svdm_version;
++	u32 vdo = 1;
++	int ret;
++
++	mutex_lock(&dp->lock);
++
++	if (!DP_CONF_GET_PIN_ASSIGN(dp->data.conf) ||
++	    dp->data.status & DP_STATUS_HPD_STATE)
++		goto unlock;
++
++	if (dp->hpd_asks < DP_HPD_ASKS) {
++		dp->hpd_asks++;
++		svdm_version = typec_altmode_get_svdm_version(dp->alt);
++		if (dp->state == DP_STATE_IDLE && svdm_version >= 0) {
++			ret = typec_altmode_vdm(dp->alt,
++						DP_HEADER(dp, svdm_version, DP_CMD_STATUS_UPDATE),
++						&vdo, 2);
++			dev_info(&dp->alt->dev, "no HPD, status update %u: %d\n",
++				 dp->hpd_asks, ret);
++		}
++		schedule_delayed_work(&dp->hpd_work, DP_HPD_ASK_DELAY);
++		goto unlock;
++	}
++
++	dev_info(&dp->alt->dev, "no HPD, status 0x%08x: looking for the sink\n",
++		 dp->data.status);
++	dp->data.status |= DP_STATUS_HPD_STATE;
++	dp->hpd = true;
++	drm_connector_oob_hotplug_event(dp->connector_fwnode);
++	dp_altmode_notify(dp);
++
++unlock:
++	mutex_unlock(&dp->lock);
++}
++
+ static void dp_altmode_attention(struct typec_altmode *alt, const u32 vdo)
+ {
+ 	struct dp_altmode *dp = typec_altmode_get_drvdata(alt);
+@@ -267,6 +322,7 @@
+ 
+ 	old_state = dp->state;
+ 	dp->data.status = vdo;
++	dev_info(&alt->dev, "attention: status 0x%08x\n", vdo);
+ 
+ 	if (old_state != DP_STATE_IDLE)
+ 		dev_warn(&alt->dev, "ATTENTION while processing state %d\n",
+@@ -290,6 +346,7 @@
+ 	struct dp_altmode *dp = typec_altmode_get_drvdata(alt);
+ 	int cmd_type = PD_VDO_CMDT(hdr);
+ 	int cmd = PD_VDO_CMD(hdr);
++	bool configured;
+ 	int ret = 0;
+ 
+ 	mutex_lock(&dp->lock);
+@@ -315,8 +372,13 @@
+ 			}
+ 			break;
+ 		case DP_CMD_STATUS_UPDATE:
++			dev_info(&alt->dev, "status update: 0x%08x\n", *vdo);
+ 			dp->data.status = *vdo;
++			configured = !!DP_CONF_GET_PIN_ASSIGN(dp->data.conf);
+ 			ret = dp_altmode_status_update(dp);
++			/* Not the first one: the mux has to know as from an Attention */
++			if (!ret && configured && dp->state == DP_STATE_IDLE)
++				ret = dp_altmode_notify(dp);
+ 			break;
+ 		case DP_CMD_CONFIGURE:
+ 			ret = dp_altmode_configured(dp);
+@@ -589,6 +651,7 @@
+ 		return -ENOMEM;
+ 
+ 	INIT_WORK(&dp->work, dp_altmode_work);
++	INIT_DELAYED_WORK(&dp->hpd_work, dp_altmode_hpd_work);
+ 	mutex_init(&dp->lock);
+ 	dp->port = port;
+ 	dp->alt = alt;
+@@ -614,6 +677,7 @@
+ {
+ 	struct dp_altmode *dp = typec_altmode_get_drvdata(alt);
+ 
++	cancel_delayed_work_sync(&dp->hpd_work);
+ 	cancel_work_sync(&dp->work);
+ 
+ 	if (dp->connector_fwnode) {
