@@ -19,20 +19,29 @@ while the decoder is in use, as before that commit.
 
 Fixes: 6a846f7d72c7 ("media: rkvdec: Enable all clocks without naming them")
 Signed-off-by: Igor Velkov <iav@iav.lv>
+[gahingwoo: only do this for the decoders with a single register region
+ (RK3288, RK3328, RK3399). On the RK3576 (VDPU383) the first decode after
+ a runtime suspend hangs the whole board when the clocks are gated. The
+ VDPU38x decoders keep their clocks enabled from probe, as in mainline.]
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
 ---
- drivers/media/platform/rockchip/rkvdec/rkvdec.c | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ drivers/media/platform/rockchip/rkvdec/rkvdec.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/media/platform/rockchip/rkvdec/rkvdec.c b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
 index 111111111111..222222222222 100644
 --- a/drivers/media/platform/rockchip/rkvdec/rkvdec.c
 +++ b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
-@@ -1851,7 +1851,7 @@ static int rkvdec_probe(struct platform_device *pdev)
+@@ -1851,7 +1851,11 @@ static int rkvdec_probe(struct platform_device *pdev)
  	if (ret)
  		return ret;
  
 -	ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &rkvdec->clocks);
-+	ret = devm_clk_bulk_get_all(&pdev->dev, &rkvdec->clocks);
++	/* VDPU38x: the board can hang when runtime PM gates the clocks */
++	if (variant->has_single_reg_region)
++		ret = devm_clk_bulk_get_all(&pdev->dev, &rkvdec->clocks);
++	else
++		ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &rkvdec->clocks);
  	if (ret < 0)
  		return ret;
  
