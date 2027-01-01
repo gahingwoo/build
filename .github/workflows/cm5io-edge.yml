@@ -1,0 +1,61 @@
+name: CM5-IO edge images (fork only)
+
+on:
+  push:
+    branches: [cm5io-edge-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.board }}, ${{ matrix.branch }}, ${{ matrix.kind }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { board: armsom-cm5-io, branch: edge, release: trixie, kind: minimal, opts: "BUILD_MINIMAL=yes BUILD_DESKTOP=no" }
+          - { board: armsom-cm5-io, branch: edge, release: resolute, kind: gnome, opts: "BUILD_MINIMAL=no BUILD_DESKTOP=yes DESKTOP_ENVIRONMENT=gnome DESKTOP_TIER=mid ROOTFS_TYPE=btrfs BTRFS_COMPRESSION=zstd BOOTSIZE=2048" }
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          df -h /
+      - uses: actions/checkout@v4
+      # The settings of the other community desktop images.
+      - name: Build
+        run: |
+          ./compile.sh build BOARD=${{ matrix.board }} BRANCH=${{ matrix.branch }} RELEASE=${{ matrix.release }} \
+            ${{ matrix.opts }} ENABLE_EXTENSIONS=v4l2loopback-dkms \
+            KERNEL_CONFIGURE=no COMPRESS_OUTPUTIMAGE=sha,img,xz EXPERT=yes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.board }}-edge-${{ matrix.kind }}
+          path: output/images/
+          compression-level: 0
+      - name: Inspect
+        run: |
+          set -x
+          ls -l output/images/
+          xz=$(ls output/images/*.img.xz | head -n1)
+          xz -dc "$xz" > /tmp/i.img
+          sudo chown -R "$USER" output; sudo sgdisk -p /tmp/i.img
+          dev=$(sudo losetup -fP --show /tmp/i.img)
+          sudo udevadm settle
+          sudo blkid "$dev"p*
+          sudo mkdir -p /mnt/img
+          sudo mount -o ro "$dev"p1 /mnt/img
+          cat /mnt/img/etc/armbian-release /mnt/img/boot/armbianEnv.txt
+          test -f /mnt/img/boot/dtb/rockchip/rk3576-armsom-cm5-io.dtb
+          ls /mnt/img/boot | grep -E '^vmlinuz-7\.4.*edge'
+          ls /mnt/img/usr/lib/linux-u-boot-*
+          sudo umount -R /mnt/img; sudo losetup -d "$dev"; rm -f /tmp/i.img output/images/*.img
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs-${{ matrix.kind }}
+          path: output/logs/
