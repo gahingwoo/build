@@ -33,14 +33,14 @@ jobs:
           ./compile.sh build BOARD=${{ matrix.board }} BRANCH=${{ matrix.branch }} RELEASE=forky \
             BUILD_MINIMAL=no BUILD_DESKTOP=yes DESKTOP_ENVIRONMENT=plasma-mobile DESKTOP_TIER=minimal \
             ROOTFS_TYPE=btrfs BTRFS_COMPRESSION=zstd BOOTSIZE=2048 ENABLE_EXTENSIONS=v4l2loopback-dkms \
-            KERNEL_CONFIGURE=no COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=no EXPERT=yes
+            KERNEL_CONFIGURE=no COMPRESS_OUTPUTIMAGE=sha,img,xz EXPERT=yes
       - name: Inspect
         run: |
           set -x
           ls -l output/images/
           xz=$(ls output/images/*.img.xz | head -n1)
           xz -dc "$xz" > /tmp/i.img
-          sudo sgdisk -p /tmp/i.img
+          sudo chown -R "$USER" output; sudo sgdisk -p /tmp/i.img
           dev=$(sudo losetup -fP --show /tmp/i.img)
           sudo udevadm settle
           sudo blkid "$dev"p*
