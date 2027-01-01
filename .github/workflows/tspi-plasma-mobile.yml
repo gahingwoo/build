@@ -34,6 +34,11 @@ jobs:
             BUILD_MINIMAL=no BUILD_DESKTOP=yes DESKTOP_ENVIRONMENT=plasma-mobile DESKTOP_TIER=minimal \
             ROOTFS_TYPE=btrfs BTRFS_COMPRESSION=zstd BOOTSIZE=2048 ENABLE_EXTENSIONS=v4l2loopback-dkms \
             KERNEL_CONFIGURE=no COMPRESS_OUTPUTIMAGE=sha,img,xz EXPERT=yes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.board }}-plasma-mobile
+          path: output/images/
+          compression-level: 0
       - name: Inspect
         run: |
           set -x
@@ -52,14 +57,12 @@ jobs:
           ls /mnt/img/usr/share/wayland-sessions /mnt/img/etc/sddm.conf.d || true
           ls /mnt/img/boot/dtb/rockchip/overlay | grep -i tspi || true
           ls /mnt/img/etc/systemd/system/*.wants | grep -iE 'tspi|sddm' || true
-          readlink /mnt/img/etc/systemd/system/display-manager.service
+          # armbian-firstlogin enables the display manager after the first setup.
+          test -x /mnt/img/usr/bin/sddm
+          test -f /mnt/img/usr/share/wayland-sessions/plasma-mobile.desktop
+          ls -d /mnt/img/etc/systemd/system/*.wants/lckfb-tspi-*-screen.service
           grep -A7 -E '^Package: (plasma-mobile|sddm|plasma-keyboard|maliit-keyboard|kwin-wayland|mesa-vulkan-drivers|linux-image-.*)$' /mnt/img/var/lib/dpkg/status | grep -E '^(Package|Status|Version)'
           sudo umount -R /mnt/img; sudo losetup -d "$dev"; rm -f /tmp/i.img output/images/*.img
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.board }}-plasma-mobile
-          path: output/images/
-          compression-level: 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
