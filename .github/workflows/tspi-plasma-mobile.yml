@@ -1,0 +1,67 @@
+name: TaishanPi Plasma Mobile images (fork only)
+
+on:
+  push:
+    branches: [tspi-plasma-mobile]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.board }}, ${{ matrix.branch }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { board: lckfb-taishanpi, branch: current }
+          - { board: lckfb-taishanpi-3m, branch: edge }
+          - { board: lckfb-taishanpi-4m, branch: edge }
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          df -h /
+      - uses: actions/checkout@v4
+      # The settings of the other community desktop images.
+      - name: Build
+        run: |
+          ./compile.sh build BOARD=${{ matrix.board }} BRANCH=${{ matrix.branch }} RELEASE=forky \
+            BUILD_MINIMAL=no BUILD_DESKTOP=yes DESKTOP_ENVIRONMENT=plasma-mobile DESKTOP_TIER=minimal \
+            ROOTFS_TYPE=btrfs BTRFS_COMPRESSION=zstd BOOTSIZE=2048 ENABLE_EXTENSIONS=v4l2loopback-dkms \
+            KERNEL_CONFIGURE=no COMPRESS_OUTPUTIMAGE=sha,img,xz PREFER_DOCKER=no EXPERT=yes
+      - name: Inspect
+        run: |
+          set -x
+          ls -l output/images/
+          xz=$(ls output/images/*.img.xz | head -n1)
+          xz -dc "$xz" > /tmp/i.img
+          sudo sgdisk -p /tmp/i.img
+          dev=$(sudo losetup -fP --show /tmp/i.img)
+          sudo udevadm settle
+          sudo blkid "$dev"p*
+          sudo mkdir -p /mnt/img
+          sudo mount -o ro "$(sudo blkid -t TYPE=btrfs -o device "$dev"p* | head -n1)" /mnt/img
+          sudo mount -o ro "$(sudo blkid -t TYPE=ext4 -o device "$dev"p* | head -n1)" /mnt/img/boot || true
+          cat /mnt/img/etc/armbian-release /mnt/img/boot/armbianEnv.txt
+          df -h /mnt/img
+          ls /mnt/img/usr/share/wayland-sessions /mnt/img/etc/sddm.conf.d || true
+          ls /mnt/img/boot/dtb/rockchip/overlay | grep -i tspi || true
+          ls /mnt/img/etc/systemd/system/*.wants | grep -iE 'tspi|sddm' || true
+          readlink /mnt/img/etc/systemd/system/display-manager.service
+          grep -A7 -E '^Package: (plasma-mobile|sddm|plasma-keyboard|maliit-keyboard|kwin-wayland|mesa-vulkan-drivers|linux-image-.*)$' /mnt/img/var/lib/dpkg/status | grep -E '^(Package|Status|Version)'
+          sudo umount -R /mnt/img; sudo losetup -d "$dev"; rm -f /tmp/i.img output/images/*.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.board }}-plasma-mobile
+          path: output/images/
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs-${{ matrix.board }}
+          path: output/logs/
